@@ -343,11 +343,17 @@ individually or listed in `SHA256SUMS.txt`).
 ### Step 1 — verify the signed checksum manifest
 
 Download the artifact plus `SHA256SUMS.txt` and `SHA256SUMS.txt.minisig` from the
-same release, verify the manifest signature first, and then check the single
-matching entry for your artifact:
+same release, obtain the pinned public key `keys/minisign.pub` from a trusted
+checkout of this repository (or verify its contents against an independent,
+maintainer-controlled channel), verify the manifest signature first, and then
+check the single matching entry for your artifact. Set `ARTIFACT` to the exact
+filename you downloaded (for example `modde-<version>-x86_64-linux.tar.gz` on
+Linux or `modde-<version>-x86_64-windows.zip` on Windows):
 
 ```bash
+# Run in a POSIX shell (on Windows, use WSL or Git Bash with minisign installed)
 ARTIFACT="modde-<version>-x86_64-linux.tar.gz"
+# On Windows, set ARTIFACT="modde-<version>-x86_64-windows.zip"
 minisign -Vm SHA256SUMS.txt -p keys/minisign.pub \
   && entry="$(awk -v f="$ARTIFACT" '$2 == f' SHA256SUMS.txt)" \
   && test "$(printf '%s\n' "$entry" | wc -l)" -eq 1 \
@@ -355,9 +361,15 @@ minisign -Vm SHA256SUMS.txt -p keys/minisign.pub \
   && printf '%s\n' "$entry" | sha256sum -c -
 ```
 
-The minisign public key is pinned at `keys/minisign.pub`. Treat any change as a
-**key-rotation event** and verify the new key through an independent,
-maintainer-controlled channel before trusting it.
+In native PowerShell on Windows (with `minisign` installed), verify the manifest
+with `minisign -Vm SHA256SUMS.txt -p keys/minisign.pub` first, then compare
+`(Get-FileHash -Algorithm SHA256 .\modde-<version>-x86_64-windows.zip).Hash.ToLower()`
+against the matching `modde-<version>-x86_64-windows.zip` line in
+`SHA256SUMS.txt`.
+
+The minisign public key is pinned at `keys/minisign.pub` in this repository.
+Treat any change as a **key-rotation event** and verify the new key through an
+independent, maintainer-controlled channel before trusting it.
 
 ### Step 2 — verify Sigstore signature and SLSA provenance
 

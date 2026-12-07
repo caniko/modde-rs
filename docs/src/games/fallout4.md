@@ -274,7 +274,7 @@ files use native Windows paths. modde runs natively on all three platforms.
 
     profiles.fo4-vanilla-plus = {
       game = "fallout4";
-      # Leave gameDir unset (or installMode = "await-game") until Steam/Heroic
+      # Keep installMode = "await-game" until Steam/Heroic
       # has installed Fallout 4 and you have launched it once to build the prefix.
       installMode = "await-game";
     };

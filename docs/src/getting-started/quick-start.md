@@ -214,7 +214,8 @@ for forking a locked profile into a freely editable copy.
 ### Declaring a profile before the game exists
 
 Install the base game through Steam or Heroic, not modde. Until then, set
-`installMode = "await-game"` (or leave `gameDir` unset). Activation skips
+`installMode = "await-game"` (for Wabbajack profiles only, leaving `gameDir`
+unset also puts activation into awaiting mode). Activation skips
 install/deploy and prints the next step without failing the rebuild:
 
 ```nix

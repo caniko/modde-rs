@@ -283,7 +283,7 @@ modde save adopt --game oblivion --profile my-oblivion
 ```nix
 programs.modde.profiles.my-oblivion = {
   game = "oblivion";
-  # Set once Steam has installed the game; until then omit it or use await-game.
+  # Set once Steam has installed the game; until then use installMode = "await-game".
   gameDir = "/home/me/.local/share/Steam/steamapps/common/Oblivion";
   installMode = "auto";
 
@@ -302,8 +302,8 @@ programs.modde.profiles.my-oblivion = {
 };
 ```
 
-> Declare the profile before the game exists by leaving `gameDir` unset (or
-> `installMode = "await-game"`); activation prints the next step and continues.
+> Declare the profile before the game exists by setting
+> `installMode = "await-game"`; activation prints the next step and continues.
 > Once installed, set `gameDir`, switch `installMode` back to `"auto"` (or
 > remove it), and rebuild. modde never installs the base game itself.
 

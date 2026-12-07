@@ -292,7 +292,7 @@ programs.modde = {
 };
 ```
 
-Declare the profile before the game is installed by omitting `gameDir` or setting
+Declare the profile before the game is installed by setting
 `installMode = "await-game"`; activation prints the next step instead of failing.
 After Steam finishes installing, set `gameDir`, switch `installMode` back to
 `"auto"` (or remove it), and rebuild. See the

@@ -253,10 +253,9 @@ programs.modde = {
 };
 ```
 
-If BG3 is not installed yet, omit `gameDir` or set
-`installMode = "await-game"`; activation prints the next step and continues
-without failing. Once Steam has the game, set `gameDir`, switch `installMode`
-back to `"auto"` (or remove it), and rebuild.
+If BG3 is not installed yet, set `installMode = "await-game"`; activation prints
+the next step and continues without failing. Once Steam has the game, set
+`gameDir`, switch `installMode` back to `"auto"` (or remove it), and rebuild.
 
 ### CLI
 

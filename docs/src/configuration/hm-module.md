@@ -611,8 +611,10 @@ during activation, which modde reads through its
 ## First install flow
 
 modde does not install Steam or Heroic games. You can declare a profile before
-the game exists by omitting `gameDir` or setting `installMode = "await-game"`.
-home-manager activation prints the next step and continues without failing.
+the game exists by setting `installMode = "await-game"` (for Wabbajack profiles
+only, leaving `gameDir` unset also skips installation/deployment; non-Wabbajack
+profiles require `installMode = "await-game"`). home-manager activation prints
+the next step and continues without failing.
 
 After installing the game through Steam or Heroic, set `gameDir` to its install
 directory and use `installMode = "auto"`. The next activation installs the

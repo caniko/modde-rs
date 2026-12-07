@@ -1,8 +1,9 @@
 # Subnautica 2
 
 Subnautica 2 (`game_id = subnautica2`) shares modde's data-driven UE4 plugin with
-Stellar Blade and Oblivion Remastered. The plugin configures `Ue4Game` per title
-and reuses the trait implementation across Unreal games. Status is `Partial`:
+Stellar Blade (Oblivion Remastered uses its own dedicated `OblivionRemasteredGame`
+plugin). The shared plugin configures `Ue4Game` per title and reuses the trait
+implementation across those Unreal games. Status is `Partial`:
 modde detects the install, deploys mods, classifies conflicts, tracks saves, and
 handles Wine/Proton DLL overrides. It uses the generic pak layout without a
 Subnautica-specific scanner, save parser, or mod-loader integration.
@@ -294,10 +295,10 @@ programs.modde = {
 };
 ```
 
-If the game is not installed yet, omit `gameDir` or set
-`installMode = "await-game"`; activation prints the next step instead of failing.
-Once the game is installed, set `gameDir`, switch `installMode` back to `"auto"`
-(or remove it), and rebuild. See the
+If the game is not installed yet, set `installMode = "await-game"`; activation
+prints the next step instead of failing. Once the game is installed, set
+`gameDir`, switch `installMode` back to `"auto"` (or remove it), and rebuild.
+See the
 [Home-Manager module reference](../configuration/hm-module.md) for every
 option.
 
