@@ -72,7 +72,8 @@ in WAL mode with foreign keys enforced. Idempotent migrations use SQLite's
 `user_version` pragma: each step runs only if `user_version` is below that
 step's version.
 `add_column_if_missing` guards column additions so migrations can safely rerun.
-**The current schema version is 10.**
+See `CURRENT_SCHEMA_VERSION` in `crates/modde-core/src/db/migrate/mod.rs` for
+the current schema version.
 
 The key tables:
 

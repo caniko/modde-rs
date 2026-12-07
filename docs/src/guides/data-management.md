@@ -180,14 +180,17 @@ plugins as enabled.
 
 ## Stock (vanilla) game snapshots
 
-A **stock snapshot** is a preserved copy of a clean, vanilla game install stored
-under `<modde_data>/stock/<game_id>/`. `modde stock verify` compares the saved
-snapshot against its recorded tree hash (it does not diff the live game
-directory against the snapshot, and deployment does not use the snapshot as a
-baseline).
+A **stock snapshot** is a preserved copy of the detected game install stored
+under `<modde_data>/stock/<game_id>/`. Confirm that the install is clean/vanilla
+before running `modde stock snapshot` — the command snapshots whatever install
+directory the game plugin detects and does not verify that it is unmodified.
+`modde stock verify` compares the saved snapshot against its recorded tree hash
+(it cannot establish afterward that the captured install was vanilla, does not
+diff the live game directory against the snapshot, and deployment does not use
+the snapshot as a baseline).
 
 ```bash
-# Snapshot the detected vanilla install for a game
+# Snapshot the detected install for a game (confirm it is clean first)
 modde stock snapshot skyrim-se
 
 # Verify the saved snapshot still matches its recorded tree hash
@@ -212,9 +215,9 @@ How it works:
   game, a stray write, link breakage).
 
 The detector locates the install via the game plugin (Steam library folders, etc.,
-as resolved by modde's path layer). If it can't find a vanilla install, the
-snapshot command reports that the game wasn't detected rather than snapshotting a
-modified directory.
+as resolved by modde's path layer). If no game install is detected, the snapshot
+command reports that the game wasn't found; if an install is detected, it
+snapshots that directory as-is without checking whether it is vanilla.
 
 ## Multi-machine sync
 

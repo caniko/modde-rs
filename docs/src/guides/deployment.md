@@ -261,18 +261,22 @@ modde verify --profile my-skyrim
 ```
 
 `verify` is a **store readability** check: it walks every enabled mod's store
-directory, reads each file through xxHash (discarding the computed hash without
-comparing against a stored manifest), and checks whether symlink targets exist
-inside the store. It does **not** verify deployed symlinks in the game
-directory. It reports:
+directory and reads each file through xxHash (discarding the computed hash
+without comparing against a stored manifest) to report missing or unreadable
+store entries. It does **not** certify symlink integrity (dangling symlinks are
+reported as missing before the explicit symlink check, and that check neither
+confines targets to the store nor resolves relative targets from the link's
+parent), and it does **not** verify deployed symlinks in the game directory. It
+reports:
 
 - **Total files checked**
-- **Missing** — enabled mods absent from the store, or files that vanished
-- **Mismatches/errors** — files it could not read/hash, and any
-  `broken symlink -> <target>` where the link target no longer exists
+- **Missing** — enabled mods absent from the store, vanished files, or dangling
+  symlinks
+- **Mismatches/errors** — files it could not read/hash, or symlink target check
+  failures
 
 A clean run prints `All files OK.` This spots missing or unreadable store
-entries, not content tampering or game-directory drift.
+entries, not content tampering, symlink confinement, or game-directory drift.
 
 ## Vanilla (stock) snapshots
 

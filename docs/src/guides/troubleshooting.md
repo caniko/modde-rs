@@ -280,8 +280,8 @@ another process; or the staging directory is incomplete.
 
 - Check that the target game directory exists and is writable.
 - Ensure no other process has locked files in the game directory.
-- Verify the staging directory at `~/.local/share/modde/staging/<profile>/` is
-  intact.
+- Verify the store-backed staging directory at
+  `<modde_data>/profiles/<profile>/staging/` is intact.
 
 ### Rollback
 

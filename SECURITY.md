@@ -173,7 +173,8 @@ installing it into `/etc/apt/keyrings/` or enabling the APT source:
   trap 'rm -rf "$tmp_dir"' EXIT
   curl -fsSL -o "$tmp_dir/key.gpg.asc" https://apt.modde.tartanoglu.com/key.gpg.asc \
     && gpg --dearmor -o "$tmp_dir/modde.gpg" "$tmp_dir/key.gpg.asc" \
-    && fprs="$(gpg --show-keys --with-colons "$tmp_dir/modde.gpg" | awk -F: '/^pub:/{p=1;next} /^sub:/{p=0} p && /^fpr:/{print $10}')" \
+    && key_info="$(gpg --show-keys --with-colons "$tmp_dir/modde.gpg")" \
+    && fprs="$(printf '%s\n' "$key_info" | awk -F: '/^pub:/{p=1;next} /^sub:/{p=0} p && /^fpr:/{print $10}')" \
     && test "$fprs" = "CCFE4A8461DF8778F5227684B6DB8F177A951E1B" \
     && sudo install -d -m 0755 /etc/apt/keyrings \
     && sudo install -m 0644 "$tmp_dir/modde.gpg" /etc/apt/keyrings/modde.gpg \

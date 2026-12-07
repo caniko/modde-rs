@@ -193,9 +193,10 @@ Now build the symlink farm and link it into the game directory:
 modde deploy --profile first-run --game skyrim-se
 ```
 
-Check that the enabled mods' files in the **store** are readable and free of
-broken symlinks with (`modde verify` checks store readability rather than
-comparing hashes against a manifest or verifying deployed game-directory links):
+Check for missing or unreadable entries in the enabled mods' **store**
+directories (`modde verify` is a store readability check—it does not certify
+symlink integrity, compare hashes against a manifest, or verify deployed
+game-directory links):
 
 ```bash
 modde verify --profile first-run
