@@ -167,8 +167,9 @@ you landed and clears the history. Saves swap along with each step. See
 
 A stock (vanilla) snapshot is a preserved, hardlinked copy of a clean game install,
 captured with `modde stock snapshot <game>` before you mod anything. modde computes
-a deterministic tree hash over it so `modde stock verify` can later tell whether the
-install has drifted from vanilla. See
+a deterministic tree hash over it so `modde stock verify` can later check whether
+the saved snapshot still matches its recorded tree hash (it does not diff the live
+game directory). See
 [Stock snapshots](../guides/data-management.md#stock-vanilla-game-snapshots).
 
 ## Install formats and methods

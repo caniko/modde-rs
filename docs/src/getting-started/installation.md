@@ -68,17 +68,18 @@ builds are intended for the separate `caniko/modde-rs-testing` project.
 ### Debian / Ubuntu (apt)
 
 ```bash
-tmp_key="$(mktemp)"
-curl -fsSL https://apt.modde.tartanoglu.com/key.gpg.asc | gpg --dearmor -o "$tmp_key"
-fprs="$(gpg --show-keys --with-colons "$tmp_key" | awk -F: '/^pub:/{p=1;next} /^sub:/{p=0} p && /^fpr:/{print $10}')"
-test "$fprs" = "CCFE4A8461DF8778F5227684B6DB8F177A951E1B"
-sudo install -d -m 0755 /etc/apt/keyrings
-sudo install -m 0644 "$tmp_key" /etc/apt/keyrings/modde.gpg
-rm -f "$tmp_key"
-echo "deb [signed-by=/etc/apt/keyrings/modde.gpg] https://apt.modde.tartanoglu.com/ stable main" \
-  | sudo tee /etc/apt/sources.list.d/modde.list
-sudo apt update
-sudo apt install modde
+(
+  tmp_dir="$(mktemp -d)" || exit 1
+  trap 'rm -rf "$tmp_dir"' EXIT
+  curl -fsSL -o "$tmp_dir/key.gpg.asc" https://apt.modde.tartanoglu.com/key.gpg.asc \
+    && gpg --dearmor -o "$tmp_dir/modde.gpg" "$tmp_dir/key.gpg.asc" \
+    && fprs="$(gpg --show-keys --with-colons "$tmp_dir/modde.gpg" | awk -F: '/^pub:/{p=1;next} /^sub:/{p=0} p && /^fpr:/{print $10}')" \
+    && test "$fprs" = "CCFE4A8461DF8778F5227684B6DB8F177A951E1B" \
+    && sudo install -d -m 0755 /etc/apt/keyrings \
+    && sudo install -m 0644 "$tmp_dir/modde.gpg" /etc/apt/keyrings/modde.gpg \
+    && printf '%s\n' "deb [signed-by=/etc/apt/keyrings/modde.gpg] https://apt.modde.tartanoglu.com/ stable main" \
+      | sudo tee /etc/apt/sources.list.d/modde.list >/dev/null
+) && sudo apt update && sudo apt install modde
 ```
 
 Planned channel (`https://apt.modde.tartanoglu.com/` serves the signing key,
@@ -326,12 +327,12 @@ workspace links against.
 
 ## Verifying releases
 
-Every release is built from a GPG-signed Git tag, and every uploaded release
-asset is covered by a signed checksum manifest. Published release archives and
-packages (`.tar.gz`, `.zip`, `.AppImage`, `.deb`, and `.src.rpm`) additionally
-ship Sigstore bundles and SLSA provenance (standalone `.exe` binaries are
-packaged inside the Windows archives rather than uploaded individually or
-listed in `SHA256SUMS.txt`).
+Every release is built from a GPG-signed Git tag, and `SHA256SUMS.txt` (signed
+with minisign) covers release archives, packages, and SBOMs. Published release
+archives and packages (`.tar.gz`, `.zip`, `.AppImage`, `.deb`, and `.src.rpm`)
+additionally ship Sigstore bundles and SLSA provenance (standalone `.exe`
+binaries are packaged inside the Windows archives rather than uploaded
+individually or listed in `SHA256SUMS.txt`).
 
 ### Step 1 — verify the signed checksum manifest
 

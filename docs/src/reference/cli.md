@@ -1571,7 +1571,8 @@ Outputs to stdout if `--output` is omitted.
 
 ## `modde verify`
 
-Verify installed file integrity for a profile.
+Check store readability for a profile's enabled mods (neither checks deployed
+symlinks in the game directory nor compares file contents against a manifest).
 
 ```bash
 modde verify [--profile <name>] [--game <id>]
@@ -1641,7 +1642,8 @@ modde stock snapshot <game_id>
 
 ### `stock verify`
 
-Verify snapshot integrity against the current installation.
+Verify the saved stock snapshot against its recorded tree hash (does not diff
+the live game directory against the snapshot).
 
 ```bash
 modde stock verify <game_id>

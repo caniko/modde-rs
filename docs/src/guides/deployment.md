@@ -125,9 +125,11 @@ Linux uses `symlink(2)`; on Windows modde inspects the target to choose
 
 **If a store entry is missing**, the symlink is still created but dangles. modde
 does not error at deploy time for a broken link — the missing-mod case is caught
-earlier during build (the mod is skipped and reported), and dangling links are
-surfaced by [`modde verify`](#verifying-integrity), which flags any
-`broken symlink -> <target>`.
+earlier during build (the mod is skipped and reported). [`modde verify`](#verifying-integrity)
+is a store readability check for enabled mods (flagging missing store mods,
+unreadable files, or broken symlinks inside the store); it neither checks
+deployed symlinks in the game directory nor compares file contents against a
+manifest.
 
 ## Deploying
 

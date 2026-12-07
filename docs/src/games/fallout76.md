@@ -67,9 +67,11 @@ root:
 ```
 
 The Bethesda plugin's `mod_directory()` returns `install.join("Data")`.
-As for every game, modde uses a virtual-filesystem symlink farm: it links the
-active profile's files into `Data/` and removes the links on profile switch or
-undeploy, leaving the real `Data/` clean. See the
+As for every game, modde uses a virtual-filesystem symlink farm: mods are staged
+under `<modde_data>/profiles/<profile>/staging/` and the winning layout is
+symlinked into `Data/`. Back up existing files in `Data/` before deploying,
+since deployment removes and replaces colliding destination entries and removing
+links cannot restore overwritten originals. See the
 [Deployment & VFS guide](../guides/deployment.md) for how the overlay is built
 and torn down.
 

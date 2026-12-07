@@ -180,16 +180,17 @@ plugins as enabled.
 
 ## Stock (vanilla) game snapshots
 
-A **stock snapshot** is a preserved copy of a clean, vanilla game install. modde
-uses it as the known-good baseline for deployment and verification, so it can tell
-whether the game directory has drifted from vanilla. Snapshots are stored under
-`<modde_data>/stock/<game_id>/`.
+A **stock snapshot** is a preserved copy of a clean, vanilla game install stored
+under `<modde_data>/stock/<game_id>/`. `modde stock verify` compares the saved
+snapshot against its recorded tree hash (it does not diff the live game
+directory against the snapshot, and deployment does not use the snapshot as a
+baseline).
 
 ```bash
 # Snapshot the detected vanilla install for a game
 modde stock snapshot skyrim-se
 
-# Verify a snapshot still matches what was recorded
+# Verify the saved snapshot still matches its recorded tree hash
 modde stock verify skyrim-se
 ```
 
@@ -197,8 +198,9 @@ How it works:
 
 - The snapshot is built by **hardlinking** each file from the detected install
   into the snapshot directory (falling back to a copy when source and destination
-  are on different filesystems). Hardlinks make the snapshot cheap in space — it
-  shares bytes with the original install until either side changes.
+  are on different filesystems). Hardlinks make the snapshot cheap in space, but
+  hardlinked files share inodes with the live install — an in-place write can
+  modify both copies.
 - A deterministic **tree hash** is computed over the snapshot: every file's
   relative path is paired with its `xxh3-64` content hash, the pairs are sorted by
   path, and the whole concatenation is hashed again. The result and the file count

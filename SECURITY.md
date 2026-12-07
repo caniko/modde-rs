@@ -168,15 +168,18 @@ contains **exactly one primary key** matching the pinned fingerprint before
 installing it into `/etc/apt/keyrings/` or enabling the APT source:
 
 ```sh
-tmp_key="$(mktemp)"
-curl -fsSL https://apt.modde.tartanoglu.com/key.gpg.asc | gpg --dearmor -o "$tmp_key"
-fprs="$(gpg --show-keys --with-colons "$tmp_key" | awk -F: '/^pub:/{p=1;next} /^sub:/{p=0} p && /^fpr:/{print $10}')"
-test "$fprs" = "CCFE4A8461DF8778F5227684B6DB8F177A951E1B"
-sudo install -d -m 0755 /etc/apt/keyrings
-sudo install -m 0644 "$tmp_key" /etc/apt/keyrings/modde.gpg
-rm -f "$tmp_key"
-echo "deb [signed-by=/etc/apt/keyrings/modde.gpg] https://apt.modde.tartanoglu.com/ stable main" \
-  | sudo tee /etc/apt/sources.list.d/modde.list
+(
+  tmp_dir="$(mktemp -d)" || exit 1
+  trap 'rm -rf "$tmp_dir"' EXIT
+  curl -fsSL -o "$tmp_dir/key.gpg.asc" https://apt.modde.tartanoglu.com/key.gpg.asc \
+    && gpg --dearmor -o "$tmp_dir/modde.gpg" "$tmp_dir/key.gpg.asc" \
+    && fprs="$(gpg --show-keys --with-colons "$tmp_dir/modde.gpg" | awk -F: '/^pub:/{p=1;next} /^sub:/{p=0} p && /^fpr:/{print $10}')" \
+    && test "$fprs" = "CCFE4A8461DF8778F5227684B6DB8F177A951E1B" \
+    && sudo install -d -m 0755 /etc/apt/keyrings \
+    && sudo install -m 0644 "$tmp_dir/modde.gpg" /etc/apt/keyrings/modde.gpg \
+    && printf '%s\n' "deb [signed-by=/etc/apt/keyrings/modde.gpg] https://apt.modde.tartanoglu.com/ stable main" \
+      | sudo tee /etc/apt/sources.list.d/modde.list >/dev/null
+)
 ```
 
 The APT `Release` file must be signed with this same key; a fingerprint

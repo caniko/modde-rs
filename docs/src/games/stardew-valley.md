@@ -52,12 +52,13 @@ root (`<install>/Mods`). This is SMAPI's standard mod folder: SMAPI loads every
 subdirectory of `Mods/` that contains a `manifest.json`.
 
 Deployment uses modde's standard **symlink-farm VFS** — the same pipeline as every
-other game. Mods are staged in `~/.local/share/modde/staging/<profile>/`, the
+other game. Mods are staged in `<modde_data>/profiles/<profile>/staging/`, the
 winning file for each relative path is resolved by load-order priority, and the
-staging tree is symlinked into `Mods/`. Your real Stardew install is never mutated
-in place, so deactivating modde or switching profiles is fully reversible. The
-plugin's `executable_dir` is the install root itself, which is where overlay-style
-tools (proxy DLLs) land when applicable.
+staging tree is symlinked into `Mods/`. Back up existing files in `Mods/` before
+deploying, since deployment can remove and replace colliding destination entries,
+and switching profiles cannot recover overwritten originals. The plugin's
+`executable_dir` is the install root itself, which is where overlay-style tools
+(proxy DLLs) land when applicable.
 
 See [Deployment & VFS](../guides/deployment.md) for the full pipeline and rollback
 behaviour.
