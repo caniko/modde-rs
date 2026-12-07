@@ -223,7 +223,7 @@ a channel goes live, update both this table and the user-facing
   downloaded `.zip`, not the binaries inside it.
 - **APT publishes over SSH**, not an HTTPS token: Simit's `dist apt publish`
   command builds the history-preserving `reprepro` tree and pushes the `pages`
-  branch of `caniko/apt-modde` using the `modde_apt_repo_ssh_key` deploy key
+  branch of `caniko/apt-modde` using the `MODDE_APT_REPO_SSH_KEY` deploy key
   (write access), with temporary host-key and GPG handling. The public Pages
   endpoint is `https://apt.modde.tartanoglu.com/`; the repository signing-key
   fingerprint and key-rotation procedure are documented in [SECURITY.md](SECURITY.md).

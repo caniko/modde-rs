@@ -324,10 +324,10 @@ consumes `staging.bak/` (it is not an atomic deployment restore, and running
 `modde deploy` afterwards rebuilds staging from the current profile). Wabbajack
 profiles deploy differently: their pre-built file layouts are hardlinked (or
 copied) straight into the game directory, bypassing the conflict-resolving
-symlink farm. Check store readability and symlink targets for enabled mods with
-`modde verify --profile my-skyrim` (note that `verify` checks store
-readability rather than comparing deployed links against sources). Full detail
-lives in the [Deployment & VFS guide](../guides/deployment.md).
+symlink farm. Check store readability for enabled mods with
+`modde verify --profile my-skyrim` (note that `verify` checks store readability
+rather than certifying symlink integrity or comparing deployed links against
+sources). Full detail lives in the [Deployment & VFS guide](../guides/deployment.md).
 
 ## See also
 
