@@ -40,7 +40,7 @@ wires user input to a core/games/sources call: `install`, `deploy`, `profile`, `
 parsing and human-readable reporting but very little logic of its own — the goal is that
 anything worth testing lives below the CLI.
 
-**`modde-ui`** is the egui desktop application (`modde-ui`, also reachable as
+**`modde-ui`** is the Iced desktop application (`modde-ui`, also reachable as
 `modde gui`). It renders the mod list, load order, conflict views, the Nexus browse
 panel, the Executables view, and the install wizard against the same core APIs the CLI
 uses. Both front-ends share the core's deploy and install flows.

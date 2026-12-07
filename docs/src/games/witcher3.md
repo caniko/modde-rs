@@ -43,8 +43,10 @@ modde detect
 ```
 
 Without registered Heroic GOG/Epic app ids, modde cannot auto-detect GOG or Epic
-copies. Auto-detection is optional for deployment: you can point a profile
-manually at any known install directory (see the worked example below).
+copies. Auto-detection is optional for deployment: you can configure any known
+install directory manually with a `[[game_paths]]` entry in `settings.toml`
+(see [Settings file](../configuration/settings-file.md); Home Manager `gameDir`
+is Wabbajack-only).
 
 ### Proton prefix
 

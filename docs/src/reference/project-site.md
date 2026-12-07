@@ -1,6 +1,6 @@
 # Project Site Design
 
-Plinth's `plinth-project` generates the static Leptos site at the root from
+Plinth's `plinth-project` generates the static Dioxus site at the root from
 `website/plinth-project.toml`. It supplies the shared section model, TOML loader,
 static HTML renderer, development server, and UX diagnostics.
 
