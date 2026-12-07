@@ -423,7 +423,9 @@ Execution semantics:
 
 ## `modde rollback`
 
-Rollback to the previous deployment.
+Restore a separately preserved `staging.bak/` tree into staging (consumes
+`staging.bak/` and restores staging only — it does not restore overwritten game
+files; see [Deployment & VFS — Rollback](../guides/deployment.md#rollback)).
 
 ```bash
 modde rollback [--profile <name>] [--game <id>]

@@ -47,8 +47,9 @@ modde reads `libraryfolders.vdf` and looks for `steamapps/common/Subnautica2` in
 each Steam library, including those on extra drives. Without a Heroic (GOG/Epic)
 mapping, for non-Steam installs add a `[[game_paths]]` entry to `settings.toml`
 (see [Settings file](../configuration/settings-file.md)); Home Manager `gameDir`
-is only read by Wabbajack profiles. Run `modde detect` to check the resolved path
-before using it in a profile.
+is only read by Wabbajack profiles. Run `modde detect` to check Steam
+auto-detection, or `modde library list --json` to verify a configured
+`[[game_paths]]` path before using it in a profile.
 
 The install root is the directory that contains the UE project folder
 `Subnautica2/`. modde derives everything else from there:
