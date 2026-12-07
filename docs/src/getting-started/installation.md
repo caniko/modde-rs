@@ -199,12 +199,8 @@ Both should report `Status : Valid`. On Linux you can verify the same files with
 
 ## Cargo
 
-modde publishes its CLI crate to crates.io. This command builds `modde` from
-source; the separate GUI crate is not published there:
-
-```bash
-cargo install modde
-```
+`modde` is not yet published to crates.io. To install with Cargo, follow
+[Build from source](#build-from-source) below.
 
 To compile locally, you need:
 

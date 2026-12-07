@@ -165,7 +165,7 @@ no separate COPR release document.
 - Tags are bare semver with no `v` prefix; [`.github/workflows/release.yml`](.github/workflows/release.yml) triggers on `[0-9]*`.
 - Stable tags must match `X.Y.Z`. Prerelease tags must match `X.Y.Z-rc.N`, `X.Y.Z-beta.N`, or `X.Y.Z-alpha.N`.
 - Every tag must have a matching `## [X.Y.Z] - YYYY-MM-DD` or `## [X.Y.Z-rc.N] - YYYY-MM-DD` heading in `CHANGELOG.md` before CI will build.
-- Prerelease tags run the full build, signing, smoke, GitHub release, Attic push, and COPR upload, marked as prereleases. Stable-only channels are skipped: Homebrew, AUR `modde-bin`, winget, Scoop, Chocolatey, Flathub, and APT (the workflow has no crates.io publish step).
+- Prerelease tags run the full build, signing, smoke, GitHub release, and Attic push, marked as prereleases (COPR also builds when COPR credentials are configured, or warns and skips when the project is inactive and credentials are missing). Stable-only channels are skipped: Homebrew, AUR `modde-bin`, winget, Scoop, Chocolatey, Flathub, and APT (the workflow has no crates.io publish step).
 - COPR prereleases publish to `caniko/modde-rs-testing`; create that COPR project before the first RC tag.
 - Keep the `## [Unreleased]` heading in `CHANGELOG.md` exactly as-is so simit can update it.
 - modde-rs does not run `simit init-ci --check` or `simit init-flake --check`.
@@ -176,23 +176,25 @@ no separate COPR release document.
 
 Pushing a release tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml),
 which publishes a stable tag's artifacts to several channels; prereleases
-publish only to the prerelease-safe subset. Missing credentials for required
-active stable publishers (such as APT or Scoop) fail the job; only inactive
-publishers may warn and skip. Treat any skipped publisher as a blocker for that
-channel in production releases.
+publish only to the prerelease-safe subset. Credential preflight unconditionally
+requires APT (`modde_apt_repo_ssh_key`) and Scoop (`SCOOP_BUCKET_TOKEN`)
+credentials on every stable tag before any publisher probe; other external
+publishers become required when active and may warn and skip only while
+inactive. Treat any skipped publisher as a blocker for that channel in
+production releases.
 
 | Channel | Artifact / target | Publish gate | State |
 | ------- | ----------------- | ------------ | ----- |
 | GitHub release | tarballs, ZIP, AppImages, SRPM, SBOMs, signatures | always (stable + prerelease) | Live |
 | Nix flake / home-manager | flake outputs | n/a (consumed directly from the repo) | Live |
 | Attic cache | `https://attic.candee.baby/canix` | always | Live |
-| Fedora COPR | SRPM upload | always; prereleases land in `caniko/modde-rs-testing` | Wired, not publicly discoverable |
-| Debian/Ubuntu APT | `.deb` via Simit's APT publisher to `caniko/apt-modde` | stable only; `modde_apt_repo_ssh_key` | Bootstrapped; deploy key pending |
+| Fedora COPR | SRPM upload | stable + prerelease when active/configured (warns and skips if inactive without credentials); prereleases land in `caniko/modde-rs-testing` | Wired, not publicly discoverable |
+| Debian/Ubuntu APT | `.deb` via Simit's APT publisher to `caniko/apt-modde` | stable only; required in preflight (`modde_apt_repo_ssh_key`) | Bootstrapped; deploy key pending |
 | Arch AUR | `modde`, `modde-bin`, `modde-git` PKGBUILDs | stable only; `AUR_SSH_KEY` | Staged, not pushed |
 | Flathub | `com.tartanoglu.modde` manifest PR | stable only; `FLATHUB_TOKEN` | Staged, submission not accepted |
 | Homebrew tap | `caniko/homebrew-modde` formula | stable only; `homebrew_tap_token` | Staged |
 | winget | `Caniko.Modde` PR to `microsoft/winget-pkgs` | stable only; `WINGET_PAT` | Staged |
-| Scoop | `caniko/scoop-modde` bucket | stable only; `SCOOP_BUCKET_TOKEN` | Wired; first release pending |
+| Scoop | `caniko/scoop-modde` bucket | stable only; required in preflight (`SCOOP_BUCKET_TOKEN`) | Wired; first release pending |
 | Chocolatey | `modde` package | stable only; `CHOCOLATEY_API_KEY` | Staged |
 
 Only the Nix flake, home-manager module, and the Attic cache are live for end
