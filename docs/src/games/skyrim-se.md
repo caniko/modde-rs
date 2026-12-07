@@ -57,9 +57,11 @@ gotchas](#linux-proton-notes-and-known-gotchas).
 
 ## Mod directory and deploy strategy
 
-Every Bethesda title deploys into `Data/`. modde stages content at
-`<install>/Data` and deploys it with symlinks, so `Data/` reflects the active
-profile without a destructive merge.
+Every Bethesda title deploys into `Data/`. Store-backed profiles stage content
+under `<modde_data>/profiles/<profile>/staging/` and link it into `Data/` so
+`Data/` reflects the active profile. Deploying over an existing file in `Data/`
+can replace it (the default deployment removes the destination path before
+linking), so back up any manually placed files in `Data/` first.
 
 Two file classes get special treatment:
 

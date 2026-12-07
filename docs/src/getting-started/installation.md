@@ -69,22 +69,24 @@ builds are intended for the separate `caniko/modde-rs-testing` project.
 
 ```bash
 sudo install -d -m 0755 /etc/apt/keyrings
-curl -fsSL https://modde.rs/apt/key.gpg.asc | sudo gpg --dearmor -o /etc/apt/keyrings/modde.gpg
-echo "deb [signed-by=/etc/apt/keyrings/modde.gpg] https://modde.rs/apt/ stable main" \
+curl -fsSL https://apt.modde.tartanoglu.com/key.gpg.asc | sudo gpg --dearmor -o /etc/apt/keyrings/modde.gpg
+echo "deb [signed-by=/etc/apt/keyrings/modde.gpg] https://apt.modde.tartanoglu.com/ stable main" \
   | sudo tee /etc/apt/sources.list.d/modde.list
 sudo apt update
 sudo apt install modde
 ```
 
-Planned channel. The repository is signed with a dedicated key (fingerprint
-`CCFE4A8461DF8778F5227684B6DB8F177A951E1B`), separate from the maintainer
-tag-signing key and the minisign release key. See
-[`SECURITY.md`](https://github.com/caniko/modde-rs/blob/trunk/SECURITY.md)
-for the signing-key policy and rotation procedure.
+Planned channel (`https://apt.modde.tartanoglu.com/` serves the signing key,
+but the stable package index is not published yet). The repository is signed
+with a dedicated key (fingerprint `CCFE4A8461DF8778F5227684B6DB8F177A951E1B`),
+separate from the maintainer tag-signing key and the minisign release key. See
+[`SECURITY.md`](https://github.com/caniko/modde-rs/blob/trunk/SECURITY.md) for
+the signing-key policy and rotation procedure.
 
-If a release candidate lacks the required apt public key (`dist/apt/key.gpg.asc`),
-the apt channel stays blocked until the release maintainer exports and validates
-the dedicated repository key.
+Stable release preflight checks the GitHub Actions secrets and variables
+`MODDE_APT_REPO_SSH_KEY`, `MODDE_APT_REPO_GPG_KEY`,
+`MODDE_APT_REPO_GPG_KEY_ID`, `MODDE_APT_REPO_GPG_KEY_FINGERPRINT`, and
+`MODDE_APT_REPO_GPG_PUBLIC_KEY` before publishing the APT channel.
 
 ### Flatpak
 
@@ -95,8 +97,9 @@ flatpak install flathub com.tartanoglu.modde
 flatpak run com.tartanoglu.modde
 ```
 
-The Flatpak ships `modde-ui` (the GUI). For scripting with the `modde` CLI, use
-another channel.
+The staged Flatpak manifest builds and installs both `modde` and `modde-ui`,
+with `flatpak run` defaulting to `modde-ui`. For host scripting with the
+`modde` CLI, a native install (Nix or source build) is recommended.
 
 ### AppImage
 

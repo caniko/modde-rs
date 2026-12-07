@@ -132,7 +132,7 @@ cargo xtask coverage --lcov
 cargo xtask coverage --ci --fail-under <N>
 ```
 
-Forgejo Actions uses `--ci`. `--lcov` writes `target/llvm-cov/lcov.info` for
+GitHub Actions uses `--ci`. `--lcov` writes `target/llvm-cov/lcov.info` for
 coverage badges and uploads.
 
 #### Fuzzing
@@ -177,7 +177,9 @@ no separate COPR release document.
 Pushing a release tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml),
 which publishes a stable tag's artifacts to several channels; prereleases
 publish only to the prerelease-safe subset. Credential preflight unconditionally
-requires APT (`modde_apt_repo_ssh_key`) and Scoop (`SCOOP_BUCKET_TOKEN`)
+requires APT (`MODDE_APT_REPO_SSH_KEY`, `MODDE_APT_REPO_GPG_KEY`,
+`MODDE_APT_REPO_GPG_KEY_ID`, `MODDE_APT_REPO_GPG_KEY_FINGERPRINT`,
+`MODDE_APT_REPO_GPG_PUBLIC_KEY`) and Scoop (`SCOOP_BUCKET_TOKEN`)
 credentials on every stable tag before any publisher probe; other external
 publishers become required when active and may warn and skip only while
 inactive. Treat any skipped publisher as a blocker for that channel in
@@ -185,11 +187,11 @@ production releases.
 
 | Channel | Artifact / target | Publish gate | State |
 | ------- | ----------------- | ------------ | ----- |
-| GitHub release | tarballs, ZIP, AppImages, SRPM, SBOMs, signatures | always (stable + prerelease) | Live |
+| GitHub release | tarballs, ZIP, AppImages, SRPM, SBOMs, signatures | always (stable + prerelease) | Wired; first release pending |
 | Nix flake / home-manager | flake outputs | n/a (consumed directly from the repo) | Live |
 | Attic cache | `https://attic.candee.baby/canix` | always | Live |
 | Fedora COPR | SRPM upload | stable + prerelease when active/configured (warns and skips if inactive without credentials); prereleases land in `caniko/modde-rs-testing` | Wired, not publicly discoverable |
-| Debian/Ubuntu APT | `.deb` via Simit's APT publisher to `caniko/apt-modde` | stable only; required in preflight (`modde_apt_repo_ssh_key`) | Bootstrapped; deploy key pending |
+| Debian/Ubuntu APT | `.deb` via Simit's APT publisher to `caniko/apt-modde` | stable only; required in preflight (`MODDE_APT_REPO_SSH_KEY`, `MODDE_APT_REPO_GPG_KEY`, `_ID`, `_FINGERPRINT`, `_PUBLIC_KEY`) | Bootstrapped; deploy key pending |
 | Arch AUR | `modde`, `modde-bin`, `modde-git` PKGBUILDs | stable only; `AUR_SSH_KEY` | Staged, not pushed |
 | Flathub | `com.tartanoglu.modde` manifest PR | stable only; `FLATHUB_TOKEN` | Staged, submission not accepted |
 | Homebrew tap | `caniko/homebrew-modde` formula | stable only; `homebrew_tap_token` | Staged |
@@ -228,40 +230,25 @@ a channel goes live, update both this table and the user-facing
   release succeeds, but treat those platforms as experimental until verified
   end to end.
 
-### Website and Codeberg Pages
+### Website and GitHub Pages
 
 The generated `site` flake output is published at
 `https://modde.tartanoglu.com/`. It serves the presentation site from
 `website/` at the root and the mdBook from `docs/` under `/docs/`.
 
-For new or changed sites in this project family, choose the Codeberg Pages flow
-by domain:
-
-- For a `*.codeberg.page` URL, use the new git-pages flow or Forgejo Actions
-  publishing for that repository.
-- For a custom domain, use Codeberg's legacy Pages flow until git-pages supports
-  custom domains: publish static output to a `pages` branch and include a plain
-  `.domains` file listing the custom domain.
-- For `modde.tartanoglu.com`, `nix build .#site` must produce `.domains` with
-  exactly `modde.tartanoglu.com`, and `.forgejo/workflows/pages.yml` publishes
-  that output with `nix run .#deploy-pages`.
-- Declare DNS in canix, not by hand in the Cloudflare UI. Codeberg Pages custom
-  domains use an unproxied CNAME, currently `modde -> caniko.github.io`
-  in `/data/nvme0/can/canix/lib/topology/Domains.pkl`.
-- After DNS changes, run the canix DNS checks and plan/apply from
-  `/data/nvme0/can/Projects/canix`:
-  `nix build --no-link .#checks.x86_64-linux.dns-cloudflare-ddns-proxied-expression`,
-  `nix build --no-link .#checks.x86_64-linux.dns-ddns-covered-by-excludes`,
-  `nix build --no-link .#checks.x86_64-linux.dns-excludes-trace-to-ddns`,
-  then `XDG_RUNTIME_DIR=/run/user/$(id -u) nix run .#dns-plan-local -- --doit`.
+- [`.github/workflows/pages.yaml`](.github/workflows/pages.yaml) builds and
+  deploys the live site to GitHub Pages on pushes to `trunk` or manual
+  `workflow_dispatch`.
+- `nix build .#site` must produce `.domains` with exactly `modde.tartanoglu.com`.
+- Declare DNS in canix (`lib/topology/Domains.pkl`, unproxied CNAME
+  `modde -> caniko.github.io`), not by hand in the Cloudflare UI, and run the
+  canix DNS checks and plan/apply workflow after DNS changes.
 
 Validate a Pages deployment with:
 
 ```sh
 nix build .#site
 grep -qx 'modde.tartanoglu.com' result/.domains
-nix run .#deploy-pages
-git ls-remote --heads origin pages
 curl -fsSI https://modde.tartanoglu.com/
 curl -fsSI https://modde.tartanoglu.com/docs/
 ```

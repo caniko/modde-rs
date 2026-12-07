@@ -149,7 +149,7 @@ first so the bytes you are de-quarantining are the ones the maintainer signed.
 
 ## APT Repository Signing Key
 
-The Debian/Ubuntu APT repository (served at `https://modde.rs/apt/` once the
+The Debian/Ubuntu APT repository (served at `https://apt.modde.tartanoglu.com/` once the
 channel is live; not yet published) is signed with a dedicated repository GPG
 key, separate from the maintainer tag-signing key and the minisign
 release-manifest key. The repository signing key fingerprint is:
@@ -161,17 +161,17 @@ CCFE4A8461DF8778F5227684B6DB8F177A951E1B
 That fingerprint is the trust anchor for the APT channel; pin it rather than
 trusting the served key file blindly. The public key is published at
 `dist/apt/key.gpg.asc` (and, once the channel is live, at
-`https://modde.rs/apt/key.gpg.asc`). Install the repository key into a keyring
+`https://apt.modde.tartanoglu.com/key.gpg.asc`). Install the repository key into a keyring
 and confirm the fingerprint before adding the source entry:
 
 ```sh
 install -d -m 0755 /etc/apt/keyrings
-curl -fsSL https://modde.rs/apt/key.gpg.asc | gpg --dearmor > /etc/apt/keyrings/modde.gpg
+curl -fsSL https://apt.modde.tartanoglu.com/key.gpg.asc | gpg --dearmor > /etc/apt/keyrings/modde.gpg
 # Confirm the fingerprint matches before trusting the key:
 gpg --show-keys --with-colons /etc/apt/keyrings/modde.gpg \
   | awk -F: '/^fpr:/ {print $10; exit}'
 # Expect: CCFE4A8461DF8778F5227684B6DB8F177A951E1B
-echo "deb [signed-by=/etc/apt/keyrings/modde.gpg] https://modde.rs/apt stable main" \
+echo "deb [signed-by=/etc/apt/keyrings/modde.gpg] https://apt.modde.tartanoglu.com/ stable main" \
   | sudo tee /etc/apt/sources.list.d/modde.list
 ```
 

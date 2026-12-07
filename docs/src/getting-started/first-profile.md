@@ -26,37 +26,24 @@ mod files over CDN links requires a Nexus **Premium** subscription.
 
 ## 1. Install modde
 
-Install via your platform's package manager, direct download, Cargo, or the Nix
-flake. Every channel ships the `modde` CLI and `modde-ui` desktop app. Examples:
+The live install paths are the Nix flake (which ships both `modde` and
+`modde-ui`) and [building from source](installation.md#build-from-source):
 
 ```bash
-# Arch Linux (AUR)
-yay -S modde-bin
+# Try modde without installing
+nix run github:caniko/modde-rs -- detect
 
-# Fedora / RHEL (COPR)
-sudo dnf copr enable caniko/modde-rs && sudo dnf install modde
-
-# Debian / Ubuntu (apt) — see Installation for the keyring setup
-sudo apt install modde
-
-# macOS (Homebrew)
-brew tap caniko/modde https://codeberg.org/caniko/homebrew-modde
-brew install modde
-
-# Windows (winget)
-winget install Caniko.Modde
-
-# Any platform with Cargo: not yet published on crates.io; see "Build from source" in Installation
+# Or install both binaries to your Nix profile
+nix profile install github:caniko/modde-rs
 ```
 
-With Nix, try modde without installing via `nix run github:caniko/modde-rs -- detect`
-or install both binaries with `nix profile install github:caniko/modde-rs`.
-The home-manager module lets you declare profiles as code.
+The Home-Manager module also lets you declare profiles as code.
 
-See [Installation](installation.md) for the full channel list, the exact
-commands, the macOS Gatekeeper quarantine-clear step, the Windows Authenticode
-signature check, and release verification. From here on, the walkthrough assumes
-`modde` is on your `PATH`.
+See [Installation](installation.md) for source-build prerequisites, staged
+package-manager channels (AUR, COPR, APT, Homebrew, winget, Scoop), the macOS
+Gatekeeper quarantine-clear step, the Windows Authenticode signature check, and
+release verification. From here on, the walkthrough assumes `modde` is on your
+`PATH`.
 
 ## 2. Configure Nexus authentication
 

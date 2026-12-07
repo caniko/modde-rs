@@ -127,8 +127,8 @@ sudo dnf install modde
 
 # Planned Debian / Ubuntu (apt)
 sudo install -d -m 0755 /etc/apt/keyrings
-curl -fsSL https://modde.rs/apt/key.gpg.asc | sudo gpg --dearmor -o /etc/apt/keyrings/modde.gpg
-echo "deb [signed-by=/etc/apt/keyrings/modde.gpg] https://modde.rs/apt/ stable main" \
+curl -fsSL https://apt.modde.tartanoglu.com/key.gpg.asc | sudo gpg --dearmor -o /etc/apt/keyrings/modde.gpg
+echo "deb [signed-by=/etc/apt/keyrings/modde.gpg] https://apt.modde.tartanoglu.com/ stable main" \
   | sudo tee /etc/apt/sources.list.d/modde.list
 sudo apt update && sudo apt install modde
 
@@ -181,8 +181,8 @@ Both should report `Status : Valid`. On Linux you can verify the same files with
 
 ### Cargo
 
-`modde` is not yet published on crates.io (and the separate GUI crate is not
-published there either). Build from source using the section below or the
+`modde` is not published on crates.io, so build the current CLI and GUI from
+source using the section below or the
 [Build from source](docs/src/getting-started/installation.md#build-from-source)
 instructions in the installation guide. You'll need a Rust 2024 edition
 toolchain and SQLite and OpenSSL development headers; `openssl-sys` won't build
@@ -321,10 +321,11 @@ installation guide marks their channels live.
 
 ## CI
 
-Forgejo Actions on Codeberg runs `cargo fmt --check`, `cargo clippy`,
-coverage tests, Rust release builds, Nix package builds, and `nix flake check`
-on every push and pull request. Pushes to `trunk` also build and deploy the
-documentation site and presentation website to Codeberg Pages.
+GitHub Actions runs `cargo fmt --check`, `cargo clippy`, coverage tests, Rust
+release builds, Nix package builds, and `nix flake check` on pushes and pull
+requests. Pushes to `trunk` (and manual dispatch) also build and deploy the
+documentation site and presentation website to GitHub Pages via
+`.github/workflows/pages.yaml`.
 
 Release tags build Linux, macOS, and Windows CLI/GUI artifacts (the tag
 workflow does not publish to crates.io). See [CONTRIBUTING.md](CONTRIBUTING.md)
@@ -338,8 +339,8 @@ Plinth's `plinth-project` generates the site from `website/plinth-project.toml`.
 The documentation (`docs/`) is an
 [mdBook](https://rust-lang.github.io/mdBook/). The combined `site` output places
 the website at the root and the docs under `/docs/`.
-The public custom domain is `https://modde.tartanoglu.com/`; the Codeberg
-Pages branch must contain a `.domains` file with exactly `modde.tartanoglu.com`.
+The public custom domain is `https://modde.tartanoglu.com/`; `.#site` must
+include a `.domains` file with exactly `modde.tartanoglu.com`.
 
 ```bash
 nix build .#website
@@ -359,10 +360,10 @@ cd docs && mdbook serve  # documentation
 config, capability matrix, or static assets change. Rust generator or renderer
 edits still require restarting the command.
 
-Publish with `nix run .#deploy-pages`. Keep the custom-domain Pages flow:
-build `.#site`, force-push the generated
-output to the `pages` branch, include `.domains`, and point DNS at
-`caniko.github.io`.
+Live deployment runs through
+[`.github/workflows/pages.yaml`](.github/workflows/pages.yaml) on pushes to
+`trunk` or manual `workflow_dispatch` (verifying `.domains` and serving the
+built `.#site` output on GitHub Pages at `https://modde.tartanoglu.com/`).
 
 ## Contributing
 
