@@ -260,7 +260,7 @@ files use native Windows paths. modde runs natively on all three platforms.
   `proton` tool and, if a plugin needs it, forced DLL overrides.
 - **GOG via Heroic.** The GOG build (Heroic app ID `1998527297`) works, but Steam
   + Proton is the most exercised path; the GOG prefix layout differs, so verify
-  the detected `gameDir` and save path if you use it.
+  the detected game directory and save path if you use it.
 
 ## Worked example
 

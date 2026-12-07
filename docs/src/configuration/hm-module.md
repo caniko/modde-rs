@@ -534,7 +534,6 @@ asset applied on every activation.
   programs.modde.profiles.stellar-blade = {
     game = "stellar-blade";
     installMode = "auto";
-    gameDir = "/home/me/Games/StellarBlade";
 
     tools = {
       mangohud = {
