@@ -33,7 +33,7 @@ On Linux, `XDG_CONFIG_HOME` relocates the directory. modde writes the file with
 ### Loading behavior
 
 - A missing file loads as all-defaults.
-- A parse error discards the malformed file and loads all defaults instead of failing.
+- A parse error loads all defaults instead of failing, without modifying the malformed file on disk.
 - modde ignores unknown keys, so a newer file won't break an older binary.
 - Missing keys take their defaults, so a partial file is valid.
 

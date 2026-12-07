@@ -378,6 +378,14 @@ Validate that Nix gate with:
 canix cache binary build .#checks.x86_64-linux.library-regressions --include-tests --no-push --max-jobs 1 --cores 2
 ```
 
+### Isolated live evidence (2026-10-08)
+
+Historical receipts (recorded in the local scratch archive):
+
+- `modde-sandbox-descendants-red/commands.log` and `modde-native-qualified-20261008/receipt.json`: the final native containment fixture passed all four observed runs (three successful, one deliberate child exit 23) after the namespace-init fix.
+- `modde-wine-20261008/receipt-qualified.json`: host Wine 11.15 `cmd.exe` save-capture fixtures passed with sandbox off and on (matching the native fixture binary digest; qualifies the command fixture, not Proton/UMU or a real game).
+- `modde-graphics-20261008/failed-probe.json`: paired Vulkan-demo capture timed out after 240 seconds without CSV output (standalone Wayland/XCB `vkcube` also timed out after 20 seconds outside modde). Zero pairs completed and no graphics or overhead result was obtained.
+
 To run the isolated native containment smoke fixture directly against a built
 modde binary and `bwrap` into a fresh output directory:
 

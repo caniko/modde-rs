@@ -119,8 +119,8 @@ Suggested hide commands:
   modde profile hide "SomeTextureMod" "textures/landscape/dirt.dds"
 ```
 
-Without `--suggest-hides`, the report shows only the redundant-file count and a
-reminder about the flag.
+Without `--suggest-hides`, the report still shows conflicts and winners, while
+the redundant-files section shows only the count and a reminder about the flag.
 
 ### Reading the output
 

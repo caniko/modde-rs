@@ -162,10 +162,10 @@ no separate COPR release document.
 
 - Run releases through `cargo xtask release {patch|minor|major|prerelease} -m "<message>"`.
 - The xtask wrapper delegates to `simit release` from the devShell. For a new minor release candidate, use `cargo xtask release minor --pre rc.1 -m "Release 1.0.0-rc.1"`; for the next RC on an already-prerelease version, use `cargo xtask release prerelease --pre rc.2 -m "Release 1.0.0-rc.2"`.
-- Tags are bare semver with no `v` prefix; `.forgejo/workflows/release.yml` triggers on `[0-9]*`.
+- Tags are bare semver with no `v` prefix; [`.github/workflows/release.yml`](.github/workflows/release.yml) triggers on `[0-9]*`.
 - Stable tags must match `X.Y.Z`. Prerelease tags must match `X.Y.Z-rc.N`, `X.Y.Z-beta.N`, or `X.Y.Z-alpha.N`.
 - Every tag must have a matching `## [X.Y.Z] - YYYY-MM-DD` or `## [X.Y.Z-rc.N] - YYYY-MM-DD` heading in `CHANGELOG.md` before CI will build.
-- Prerelease tags run the full build, signing, smoke, Codeberg release, Attic push, and COPR upload, but Codeberg marks them as prereleases. Stable-only channels are skipped: crates.io, Homebrew, AUR `modde-bin`, winget, Scoop, and Flathub.
+- Prerelease tags run the full build, signing, smoke, GitHub release, Attic push, and COPR upload, marked as prereleases. Stable-only channels are skipped: crates.io, Homebrew, AUR `modde-bin`, winget, Scoop, and Flathub.
 - COPR prereleases publish to `caniko/modde-rs-testing`; create that COPR project before the first RC tag.
 - Keep the `## [Unreleased]` heading in `CHANGELOG.md` exactly as-is so simit can update it.
 - modde-rs does not run `simit init-ci --check` or `simit init-flake --check`.
@@ -174,15 +174,16 @@ no separate COPR release document.
 
 ### Distribution channels
 
-One `.forgejo/workflows/release.yml` run publishes a stable tag to several
-channels; prereleases publish only to the prerelease-safe subset. Each external
+Pushing a release tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml),
+which publishes a stable tag's artifacts to several channels; prereleases
+publish only to the prerelease-safe subset. Each external
 channel requires its credential and **skips with a warning when the secret is unset**,
 so pull requests and dry-run tags never fail on missing publish credentials.
 Treat that skip as a blocker for the affected channel in production releases.
 
 | Channel | Artifact / target | Publish gate | State |
 | ------- | ----------------- | ------------ | ----- |
-| Codeberg release | tarballs, AppImages, SRPM, SBOMs, signatures | always (stable + prerelease) | Live |
+| GitHub release | tarballs, AppImages, SRPM, SBOMs, signatures | always (stable + prerelease) | Live |
 | Nix flake / home-manager | flake outputs | n/a (consumed directly from the repo) | Live |
 | Attic cache | `https://attic.candee.baby/canix` | always | Live |
 | Fedora COPR | SRPM upload | always; prereleases land in `caniko/modde-rs-testing` | Wired, not publicly discoverable |
