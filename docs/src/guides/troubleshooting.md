@@ -141,9 +141,11 @@ local `Data/` directory (these are Wabbajack `GameFileSourceDownloader` entries 
 not downloads, but reads of the installed game).
 
 If Home Manager says a profile is awaiting game install, install that profile's
-game through Steam or Heroic first, not modde. Then set `gameDir` and rebuild
-Home Manager. Use `installMode = "await-game"` to keep the missing game from
-failing activation in the meantime. See
+game through Steam or Heroic first, not modde. Use `installMode = "await-game"`
+while the game is missing to keep activation from failing. Once the game is
+installed, set `gameDir`, switch `installMode` back to `"auto"` (or remove the
+setting—leaving `"await-game"` skips installation and deployment even with a
+valid `gameDir`), and rebuild Home Manager. See
 [Deployment & VFS](deployment.md#wabbajack-profiles).
 
 If a local game file fails hash verification, verify that Skyrim SE is fully

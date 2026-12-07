@@ -217,7 +217,11 @@ How it works:
 The detector locates the install via the game plugin (Steam library folders, etc.,
 as resolved by modde's path layer). If no game install is detected, the snapshot
 command reports that the game wasn't found; if an install is detected, it
-snapshots that directory as-is without checking whether it is vanilla.
+snapshots that directory without checking whether it is vanilla. Repeating
+`modde stock snapshot` reuses the existing snapshot directory without removing
+files absent from the current install, and then records a new tree hash that
+includes those stale files — move the previous snapshot directory aside first
+when you need a clean baseline.
 
 ## Multi-machine sync
 

@@ -176,16 +176,20 @@ winget install Caniko.Modde      # or: scoop install modde / choco install modde
 
 Windows packages and zip artifacts are staged release outputs, not a
 recommended live install path. When published, each package installs `modde.exe`
-and `modde-ui.exe` on your `PATH`. For a downloaded `.zip`, verify the
-Authenticode signature before running:
+and `modde-ui.exe` on your `PATH`. For a downloaded `.zip`, always verify the
+archive against the signed checksum manifest (see
+[Verifying releases](docs/src/getting-started/installation.md#verifying-releases)).
+When a release is built with Authenticode signing credentials configured (the
+release workflow can publish unsigned `.exe` binaries when signing credentials
+are absent), you can also check the Authenticode signatures:
 
 ```powershell
 Get-AuthenticodeSignature .\modde.exe
 Get-AuthenticodeSignature .\modde-ui.exe
 ```
 
-Both should report `Status : Valid`. On Linux you can verify the same files with
-`osslsigncode verify -in modde.exe`.
+On signed releases, both report `Status : Valid`. On Linux you can verify the
+same files with `osslsigncode verify -in modde.exe`.
 
 ### Cargo
 

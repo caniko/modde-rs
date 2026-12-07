@@ -230,18 +230,21 @@ missing.
 
 ## Assessing readiness
 
-Before starting a large list's archive downloads, use the `modde wabbajack`
-readiness subcommands to inspect the `.wabbajack` file and your store **without
-mutating anything**.
+Before starting a large list's archive downloads, use the read-only preflight
+subcommands (`assess`, `missing-impact`, `manual-links`, and
+`analyze-diagnostics`) to inspect the `.wabbajack` file, your store, or prior
+logs **without mutating anything**. The companion `acquire-missing` and
+`import-archive` subcommands **write to the archive store** by downloading or
+copying hash-verified archives into place.
 
 | Command | Purpose |
 | ------- | ------- |
-| `modde wabbajack assess <list>` | Full readiness report: archive/directive type histograms, downloadable vs store-present counts, missing archives with remediation, manual-download list, game-file-source presence (`--game-dir`), staging layout action (create/resume/adopt), RAR support, and **hard blockers** vs **warnings**. Exits non-zero if any hard blocker exists. Supports `--profile`, `--game-dir`, `--json`. |
-| `modde wabbajack missing-impact <list>` | Which downloadable archives are missing and *what they block*: directly blocked directives + output bytes, affected `CreateBSA` outputs, and the `omit-mods` blast radius. `--json` for machines; `--nix-snippet` prints a Home Manager `manualArchives` block to fill in. |
-| `modde wabbajack manual-links <list>` | Just the manual-download URLs (workupload / sharemods / LoversLab) that require an operator visit, with the store path each file must end up at. |
-| `modde wabbajack acquire-missing <list>` | Run the assisted-acquisition flow standalone (direct → browser → controlled Chromium), importing only hash-matching downloads. Flags: `--download-dir`, `--include-nexus`, `--browser-controller`, `--timeout`, `--json`. |
-| `modde wabbajack import-archive <list> <files…>` | Import already-downloaded archives into the store by hashing them and matching against the manifest (see below). |
-| `modde wabbajack analyze-diagnostics <dir>` | Summarize a previous run's `--diagnostics-dir` JSONL: heartbeats, last phase, max idle, peak RSS/swap/cgroup memory, and the ten slowest archive batches with per-phase timings. The tool you reach for when a run stalled or thrashed. |
+| `modde wabbajack assess <list>` | Read-only preflight. Full readiness report: archive/directive type histograms, downloadable vs store-present counts, missing archives with remediation, manual-download list, game-file-source presence (`--game-dir`), staging layout action (create/resume/adopt), RAR support, and **hard blockers** vs **warnings**. Exits non-zero if any hard blocker exists. Supports `--profile`, `--game-dir`, `--json`. |
+| `modde wabbajack missing-impact <list>` | Read-only preflight. Which downloadable archives are missing and *what they block*: directly blocked directives + output bytes, affected `CreateBSA` outputs, and the `omit-mods` blast radius. `--json` for machines; `--nix-snippet` prints a Home Manager `manualArchives` block to fill in. |
+| `modde wabbajack manual-links <list>` | Read-only preflight. Just the manual-download URLs (workupload / sharemods / LoversLab) that require an operator visit, with the store path each file must end up at. |
+| `modde wabbajack acquire-missing <list>` | **Writes to the archive store.** Run the assisted-acquisition flow standalone (direct → browser → controlled Chromium), importing only hash-matching downloads into the store. Flags: `--download-dir`, `--include-nexus`, `--browser-controller`, `--timeout`, `--json`. |
+| `modde wabbajack import-archive <list> <files…>` | **Writes to the archive store.** Import already-downloaded archives into the store by hashing them and matching against the manifest (see below). |
+| `modde wabbajack analyze-diagnostics <dir>` | Read-only inspection. Summarize a previous run's `--diagnostics-dir` JSONL: heartbeats, last phase, max idle, peak RSS/swap/cgroup memory, and the ten slowest archive batches with per-phase timings. The tool you reach for when a run stalled or thrashed. |
 
 A typical pre-flight is:
 
