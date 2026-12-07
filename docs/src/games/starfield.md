@@ -65,8 +65,9 @@ guessing a path.
 
 Like every Bethesda title, Starfield's mod directory is `Data/` under the game's
 install root. modde deploys with the standard **symlink-farm virtual filesystem**:
-mods are staged in an intermediate directory and symlinked into `Data/`, leaving
-the original game files untouched and the whole deployment reversible.
+mods are staged in an intermediate directory and symlinked into `Data/`. Back up
+existing files in `Data/` before deploying, since colliding target paths can be
+overwritten.
 
 Starfield uses the same build/materialize/deploy pipeline as Skyrim SE and
 Fallout 4: profile overrides win, then later mods in the load order. Rollback

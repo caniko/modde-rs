@@ -20,6 +20,11 @@ See [Your first profile](first-profile.md) for a step-by-step walkthrough and
 
 ## The imperative path (CLI)
 
+> **Warning:** Back up existing files in your game directory before deploying.
+> `modde deploy` can overwrite colliding files in the target directory, and
+> `modde rollback` is a staging-only restore that requires a separately
+> preserved `staging.bak/`.
+
 Create, deploy, and play a profile from the CLI:
 
 ```bash
@@ -312,12 +317,15 @@ can be overwritten. The pipeline has three phases:
 3. **Deploy** — the materialized staging tree is symlinked into the game's mod
    directory.
 
-When a previous deployment has been separately preserved in `staging.bak/`,
-`modde rollback --profile my-skyrim` swaps back to it. Wabbajack profiles
-deploy differently: their pre-built file layouts are hardlinked (or copied)
-straight into the game directory, bypassing the conflict-resolving symlink farm.
-Verify a deployment with `modde verify --profile my-skyrim`. Full detail lives
-in the [Deployment & VFS guide](../guides/deployment.md).
+When a previous staging tree has been separately preserved in `staging.bak/`,
+`modde rollback --profile my-skyrim` performs a staging-only restore that
+consumes `staging.bak/` (it is not an atomic deployment restore, and running
+`modde deploy` afterwards rebuilds staging from the current profile). Wabbajack
+profiles deploy differently: their pre-built file layouts are hardlinked (or
+copied) straight into the game directory, bypassing the conflict-resolving
+symlink farm. Verify enabled mods in the **store** with
+`modde verify --profile my-skyrim`. Full detail lives in the
+[Deployment & VFS guide](../guides/deployment.md).
 
 ## See also
 

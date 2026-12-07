@@ -2,11 +2,13 @@
 
 ## Overview
 
-modde never copies mods into your game directory and never edits the original
-files. Instead it builds a **symlink farm**: a virtual filesystem (VFS) assembled
-from symlinks that point back at a content-addressed store. The game — and any
-external tool — sees a fully merged, modded `Data/` (or `~mods/`, or `mods/`,
-depending on the game), while the real install on disk stays pristine.
+For store-backed (Nexus and Manual) profiles, modde builds a **symlink farm**:
+a virtual filesystem (VFS) assembled from symlinks pointing back at a
+content-addressed store, projecting a merged `Data/` (or `~mods/`, or `mods/`,
+depending on the game). **Back up existing files in the game directory before
+deploying:** deploying removes and replaces colliding entries at destination
+paths (and Wabbajack profiles bypass the symlink farm, placing files directly
+via hardlink, reflink, or copy).
 
 This is the Linux-native equivalent of Mod Organizer 2's USVFS. USVFS hooks
 filesystem calls per process, so only the hooked process sees the merged tree.
@@ -200,13 +202,14 @@ on a single CoW filesystem and correct everywhere else.
 
 ## Rollback
 
-`modde rollback` swaps the profile's `staging` and `staging.bak` directories:
+`modde rollback` is a **staging-only** restore that consumes a separately
+preserved `staging.bak` directory and renames it into place as `staging`:
 
 ```bash
 modde rollback --profile my-skyrim
 ```
 
-Rollback uses directory renames, which are atomic on a single filesystem:
+On a single filesystem, the directory renames are atomic for `staging` itself:
 
 - If a current `staging` exists, it is renamed aside to `staging.old`,
   `staging.bak` is renamed into place as `staging`, and `staging.old` is
@@ -215,10 +218,17 @@ Rollback uses directory renames, which are atomic on a single filesystem:
 
 If there is **no `staging.bak`** for the profile, rollback fails with
 `no backup staging found for profile '<name>'`. modde does not silently create a
-backup on every deploy — `materialize()` rebuilds staging in place — so
-`staging.bak` is a deliberate restore point you (or higher-level tooling)
-preserve before a risky change. After a successful rollback you must re-run
-`modde deploy` to re-project the restored staging tree into the game directory.
+backup on every deploy — `materialize()` deletes and rebuilds staging from the
+current profile — so `staging.bak` is a deliberate restore point you (or
+higher-level tooling) must preserve separately before a risky change.
+
+Rollback is **not** an atomic deployment restore: it only swaps the staging
+directory and does not re-project files into the game directory. Do **not** run
+`modde deploy` expecting it to project the restored staging tree on a
+store-backed profile, because `materialize()` removes and rebuilds `staging`
+from the current profile state. To restore the game directory, restore the
+matching profile state and redeploy, or restore the affected game files from
+your backup.
 
 ## Wabbajack profiles
 

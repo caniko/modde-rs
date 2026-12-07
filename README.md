@@ -38,7 +38,7 @@ games via Steam (Proton) and Heroic (GOG, Epic, sideload).
 
 ## Features
 
-- **Virtual filesystem deployment**: Symlink farm keeps the game directory clean and unmodified; atomic rollback to previous deployments
+- **Virtual filesystem deployment**: Symlink farm projects staged mods into the game directory (back up existing target files before deploying, as colliding paths can be overwritten); `modde rollback` restores a separately preserved `staging.bak/` tree
 - **Wabbajack on Linux**: Native parsing of `.wabbajack` modlist archives without a Windows VM
 - **Profile management**: Create, fork, switch, and delete profiles; stackable experiments with rollback (like git branches); load order locking
 - **Save management**: Git-backed save vaults with SHA-256 fingerprinting, compatibility warnings, and auto-capture for games with real save tracker support

@@ -12,7 +12,7 @@
 If you discover a security vulnerability in modde, please report it responsibly:
 
 1. **Do not** open a public issue
-2. Email the maintainer directly or use Codeberg's private reporting feature
+2. Email the maintainer directly at the contact address recorded in `keys/maintainers.gpg` (optionally encrypting your report with that public key; GitHub private vulnerability reporting is not currently enabled on this repository)
 3. Include a description of the vulnerability, steps to reproduce, and potential impact
 
 We will acknowledge receipt within 48 hours and aim to release a fix within 7 days for critical issues.
@@ -65,52 +65,44 @@ The minisign public key is pinned in `keys/minisign.pub`. If this key changes,
 treat the release as a key-rotation event and verify the new key from an
 independent maintainer-controlled channel before trusting it.
 
-Tarballs, AppImages, and source RPMs also ship with Sigstore signatures and
-SLSA provenance:
+Tarballs, AppImages, `.deb` packages, `.exe` binaries, and source RPMs also ship
+with Sigstore signature bundles (`.cosign.bundle`) and SLSA provenance bundles
+(`.intoto.bundle`).
+
+For keyless GitHub Actions OIDC releases, pin both the GitHub Actions OIDC
+issuer and the tagged release workflow identity:
 
 ```sh
 cosign verify-blob \
   --bundle modde-<version>-x86_64-linux.tar.gz.cosign.bundle \
-  --certificate-identity-regexp '.*caniko/modde-rs.*' \
-  --certificate-oidc-issuer-regexp '.*' \
+  --certificate-identity "https://github.com/caniko/modde-rs/.github/workflows/release.yml@refs/tags/<version>" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   modde-<version>-x86_64-linux.tar.gz
 
 cosign verify-blob-attestation \
   --bundle modde-<version>-x86_64-linux.tar.gz.intoto.bundle \
   --type slsaprovenance1 \
-  --certificate-identity-regexp '.*caniko/modde-rs.*' \
-  --certificate-oidc-issuer-regexp '.*' \
+  --certificate-identity "https://github.com/caniko/modde-rs/.github/workflows/release.yml@refs/tags/<version>" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   modde-<version>-x86_64-linux.tar.gz
 ```
 
-The attestation payload is also published as
-`modde-<version>-x86_64-linux.tar.gz.intoto.jsonl` for review tooling. Its SLSA
-predicate records the source Git commit, `flake.lock` digest, release workflow
-digest, and the `https://attic.candee.baby/canix` substituter trust root used
-for release builds. The `builder.id` in the predicate is the release workflow
-URI (`https://github.com/caniko/modde-rs/blob/<tag>/.github/workflows/release.yml`).
-
-If you prefer the dedicated SLSA tooling over `cosign`, verify the same
-provenance with `slsa-verifier`:
-
-```sh
-slsa-verifier verify-artifact \
-  --provenance-path modde-<version>-x86_64-linux.tar.gz.intoto.jsonl \
-  --source-uri github.com/caniko/modde-rs \
-  --source-tag <version> \
-  modde-<version>-x86_64-linux.tar.gz
-```
-
-Both `nix shell nixpkgs#cosign` and `nix shell nixpkgs#slsa-verifier` provide
-the verifier binaries without a separate install.
+The SLSA predicate inside `.intoto.bundle` records the source Git commit,
+`flake.lock` digest, release workflow digest, and `builder.id`
+(`https://github.com/caniko/modde-rs/blob/<tag>/.github/workflows/release.yml`).
+`nix shell nixpkgs#cosign` provides the `cosign` binary without a separate
+install.
 
 If GitHub Actions OIDC is accepted by Sigstore, CI uses keyless Fulcio/Rekor
-signing. If that is unavailable, CI falls back to the `COSIGN_PRIVATE_KEY` and
-`COSIGN_PASSWORD` GitHub Actions secrets; the release audit report records this
-deviation. Minisign key rotation requires generating a new offline keypair,
-updating `keys/minisign.pub`, replacing the GitHub Actions `MINISIGN_SECRET_KEY`
-and `MINISIGN_PASSWORD` secrets, and publishing a signed release note that names
-both the old and new public keys.
+signing. If keyless signing fails and `COSIGN_PRIVATE_KEY` is configured, CI
+falls back to key-backed signing with the `COSIGN_PRIVATE_KEY` and
+`COSIGN_PASSWORD` GitHub Actions secrets; verify key-backed bundles with
+`cosign verify-blob --key <cosign.pub> --bundle ...` and
+`cosign verify-blob-attestation --key <cosign.pub> --type slsaprovenance1 --bundle ...`
+instead of OIDC certificate flags. Minisign key rotation requires generating a
+new offline keypair, updating `keys/minisign.pub`, replacing the GitHub Actions
+`MINISIGN_SECRET_KEY` and `MINISIGN_PASSWORD` secrets, and publishing a signed
+release note that names both the old and new public keys.
 
 ### The signed Git tag
 
@@ -129,7 +121,7 @@ git verify-tag <version>
 
 modde does **not** notarize its macOS builds and does not have an Apple
 Developer ID signing certificate; macOS artifacts are experimental and there is
-no published Codeberg release asset for them yet. The integrity check for a
+no published GitHub release asset for them yet. The integrity check for a
 macOS download is the same minisign/cosign verification described above against
 the tarball — not an Apple notarization ticket.
 
@@ -180,30 +172,30 @@ mismatch surfaces as a `NO_PUBKEY` or `signed-by` error on `apt update`.
 
 APT repository signing-key rotation is independent from release transport. To
 rotate the signing key, generate a new repository-only GPG key, update the
-public key published at `dist/apt/key.gpg.asc`, replace the
-`modde_apt_repo_gpg_key`, `modde_apt_repo_gpg_key_id`, and optional
-`modde_apt_repo_gpg_passphrase` runner secrets together, publish a signed
-release note that names both old and new fingerprints, and keep the old public
-key available long enough for users to migrate. Rotate
-`modde_apt_repo_ssh_key` only if the APT repository push key itself is
+public key published at `dist/apt/key.gpg.asc`, replace the GitHub Actions
+secret `MODDE_APT_REPO_GPG_KEY` (and optional passphrase secret if used)
+together with the three repository variables `MODDE_APT_REPO_GPG_KEY_ID`,
+`MODDE_APT_REPO_GPG_FINGERPRINT`, and `MODDE_APT_REPO_GPG_PUBLIC_KEY`, publish
+a signed release note that names both old and new fingerprints, and keep the
+old public key available long enough for users to migrate. Rotate
+`MODDE_APT_REPO_SSH_KEY` only if the APT repository push key itself is
 compromised.
 
 ### APT Repository Push Key
 
 APT repository publication uses a per-repository ed25519 SSH deploy key on
-`caniko/apt-modde`, not a Codeberg access token. The private key is stored as
-the canix-managed `modde_apt_repo_ssh_key` runner credential and is exposed to
-release CI as `APT_REPO_SSH_KEY`; the matching public key is registered on
-`caniko/apt-modde` with write access. To rotate the push credential, generate
-a fresh ed25519 key pair, store the private half as the `modde_apt_repo_ssh_key`
-canix runner credential (surfaced to CI as `APT_REPO_SSH_KEY`), and register the
-new public half as a write-access deploy key on `caniko/apt-modde`.
+`caniko/apt-modde`, not a general account access token. The private key is
+stored as the GitHub Actions secret `MODDE_APT_REPO_SSH_KEY`; the matching
+public key is registered on `caniko/apt-modde` with write access. To rotate the
+push credential, generate a fresh ed25519 key pair, update the
+`MODDE_APT_REPO_SSH_KEY` GitHub Actions secret, and register the new public
+half as a write-access deploy key on `caniko/apt-modde`.
 
 The repository bootstrap is complete, but the first APT publication must not
 run until the matching public key is confirmed on that repository. Validate the
-attachment with the Codeberg deploy-key view and an SSH `git ls-remote`/push
-preflight using the managed credential; do not replace this per-repository key
-with the general Codeberg account token.
+attachment in the repository's deploy-key settings and with an SSH
+`git ls-remote`/push preflight using the managed credential; do not replace
+this per-repository key with a general account token.
 
 ## Windows Code Signing
 
@@ -211,11 +203,11 @@ Windows release artifacts are Authenticode-signed after the Nix
 `modde-windows` build and before tar/zip packaging, checksum generation, and
 Sigstore signing. The Nix output itself remains unsigned because private
 certificate material must not enter the Nix store; the user-facing Windows
-artifacts are the files in the Codeberg release.
+artifacts are the files in the GitHub release.
 
-The selected CI path for the current Forgejo `atlas` runner is a publicly
-trusted Authenticode certificate exported as a PKCS#12 bundle and supplied only
-through Forgejo secrets:
+The selected CI path for the Linux release runner is a publicly trusted
+Authenticode certificate exported as a PKCS#12 bundle and supplied only through
+GitHub Actions secrets:
 
 - `WINDOWS_SIGNING_PFX`: base64-encoded `.p12` / `.pfx` certificate bundle
 - `WINDOWS_SIGNING_PASS`: passphrase for the certificate bundle
@@ -225,7 +217,7 @@ through Forgejo secrets:
 Azure Artifact Signing, formerly Azure Trusted Signing, remains the preferred
 future direction once a Windows signing runner exists. Microsoft's supported
 Artifact Signing integration uses Windows SignTool with the Artifact Signing
-dlib, and the official action is Windows-runner-only. The Linux `atlas` runner
+dlib, and the official action is Windows-runner-only. The Linux release runner
 therefore uses `osslsigncode` instead of pretending the Azure flow can run
 there today.
 
@@ -260,7 +252,7 @@ Certificate rotation procedure:
 2. Export the new certificate chain and private key as a password-protected
    PKCS#12 file, then encode it without line wrapping:
    `base64 -w0 modde-code-signing.p12`.
-3. Replace the Forgejo `WINDOWS_SIGNING_PFX`, `WINDOWS_SIGNING_PASS`, and
+3. Replace the GitHub Actions `WINDOWS_SIGNING_PFX`, `WINDOWS_SIGNING_PASS`, and
    `WINDOWS_SIGNING_SUBJECT` secrets together. Do not commit the certificate,
    private key, passphrase, or decoded bundle.
 4. Run a dry release or throwaway tag and confirm `osslsigncode verify` passes
@@ -281,7 +273,7 @@ MSIX packaging is deferred to a separate distribution enhancement.
 
 ## Inspecting the SBOM
 
-Each Codeberg release includes machine-readable software bills of materials:
+Each GitHub release includes machine-readable software bills of materials:
 
 - `modde-<version>.cdx.json`: CycloneDX JSON generated from the workspace `Cargo.lock`
 - `modde-<version>.spdx.json`: SPDX 2.3 JSON generated from the workspace `Cargo.lock`
@@ -303,8 +295,8 @@ Release CI also runs `cargo deny check -W unmaintained advisories bans sources l
 
 ## Announcement Credentials
 
-Release announcements use dedicated Forgejo secrets. Create narrow tokens for
-the announcement account only; never reuse a maintainer's personal token.
+Release announcements use dedicated GitHub Actions secrets. Create narrow tokens
+for the announcement account only; never reuse a maintainer's personal token.
 
 - Mastodon: create an application token for the `@modde@fosstodon.org` account
   with `write:statuses`, then set `MASTODON_TOKEN` and `MASTODON_BASE_URL`.
@@ -313,5 +305,5 @@ the announcement account only; never reuse a maintainer's personal token.
   `MATRIX_HOMESERVER`, and `MATRIX_ROOM`.
 
 If a token is suspected to be exposed, revoke it at the upstream service, rotate
-the Forgejo secret, and re-run only the announcement step manually if the
+the GitHub Actions secret, and re-run only the announcement step manually if the
 release itself already published correctly.

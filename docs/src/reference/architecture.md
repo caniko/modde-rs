@@ -279,11 +279,13 @@ recreates the target tree and replaces any pre-existing file at each destination
 linking. The store is the single source of truth for bytes; the farm is a cheap,
 disposable view of it.
 
-**Atomic rollback.** Before a risky redeploy, the previous staging tree is kept as
-`staging.bak`. `rollback()` performs a rename-based swap: the current `staging` is moved
-aside to `staging.old`, `staging.bak` is renamed into place as `staging`, and the old
-tree is removed. Renames within a directory are atomic on POSIX filesystems, so a profile
-is never left with a half-built staging tree.
+**Staging rollback.** If you separately preserve a prior staging tree as
+`staging.bak`, `rollback()` performs a staging-only restore that consumes
+`staging.bak`: the current `staging` is moved aside to `staging.old`,
+`staging.bak` is renamed into place as `staging`, and `staging.old` is removed.
+It does not re-project files into the game directory and is not an atomic
+deployment restore (re-running `modde deploy` on a store-backed profile rebuilds
+`staging` from the current profile state).
 
 ## Load-order resolver
 

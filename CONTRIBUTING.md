@@ -73,7 +73,7 @@ crates/
 
 ## Making Changes
 
-1. Fork the repository on Codeberg
+1. Fork the repository on GitHub
 2. Create a feature branch from `trunk`
 3. Make your changes
 4. Ensure `cargo xtask check` passes

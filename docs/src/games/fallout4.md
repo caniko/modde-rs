@@ -75,11 +75,11 @@ The mod directory is **`Data/`** under the install root (`mod_directory` returns
 lives here.
 
 modde deploys with its standard **symlink farm**: mods are staged in
-`~/.local/share/modde/staging/<profile>/`, conflicts are resolved into a single
-winning layout, and that layout is symlinked into `Data/`. Your real game
-install is never overwritten, and a rollback restores the previous deployment
-atomically. See [Deployment & VFS](../guides/deployment.md) for the full build →
-materialize → deploy pipeline and `modde rollback`.
+`<modde_data>/profiles/<profile>/staging/`, conflicts are resolved into a single
+winning layout, and that layout is symlinked into `Data/`. Back up existing
+files in `Data/` before deploying, since colliding target paths can be
+overwritten. See [Deployment & VFS](../guides/deployment.md) for the full build
+→ materialize → deploy pipeline and `modde rollback` limits.
 
 modde deploys `.ba2` archives **as-is, not extracted**, into `Data/` for the
 Creation Engine to mount. The bare-layout recognizer treats a top-level

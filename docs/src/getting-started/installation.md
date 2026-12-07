@@ -191,7 +191,9 @@ Each Windows package installs `modde.exe` and `modde-ui.exe` on your `PATH`.
 Experimental channel. Once a Windows zip is published, download
 `modde-<version>-x86_64-windows.zip` from the
 [releases page](https://github.com/caniko/modde-rs/releases) and extract it.
-The `.exe` artifacts are Authenticode-signed; verify the signature before running:
+When the release workflow is configured with Authenticode signing credentials,
+the `.exe` artifacts are Authenticode-signed (otherwise the workflow emits a
+warning and publishes unsigned EXEs); verify the signature before running:
 
 ```powershell
 Get-AuthenticodeSignature .\modde.exe
@@ -340,25 +342,28 @@ maintainer-controlled channel before trusting it.
 
 ### Step 2 — verify Sigstore signature and SLSA provenance
 
+For keyless GitHub Actions OIDC releases, pin both the OIDC issuer and the
+tagged release workflow identity (for key-backed fallback releases, pass
+`--key <cosign.pub>` instead of the certificate flags — see `SECURITY.md`):
+
 ```bash
 cosign verify-blob \
   --bundle modde-<version>-x86_64-linux.tar.gz.cosign.bundle \
-  --certificate-identity-regexp '.*caniko/modde-rs.*' \
-  --certificate-oidc-issuer-regexp '.*' \
+  --certificate-identity "https://github.com/caniko/modde-rs/.github/workflows/release.yml@refs/tags/<version>" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   modde-<version>-x86_64-linux.tar.gz
 
 cosign verify-blob-attestation \
   --bundle modde-<version>-x86_64-linux.tar.gz.intoto.bundle \
   --type slsaprovenance1 \
-  --certificate-identity-regexp '.*caniko/modde-rs.*' \
-  --certificate-oidc-issuer-regexp '.*' \
+  --certificate-identity "https://github.com/caniko/modde-rs/.github/workflows/release.yml@refs/tags/<version>" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   modde-<version>-x86_64-linux.tar.gz
 ```
 
-The SLSA predicate records the source Git commit, the `flake.lock` digest, the
-release-workflow digest, and the Attic substituter trust root used for release
-builds. Each release also ships CycloneDX (`*.cdx.json`) and SPDX (`*.spdx.json`)
-SBOMs. See
+The SLSA predicate inside `.intoto.bundle` records the source Git commit, the
+`flake.lock` digest, and the release-workflow digest. Each release also ships
+CycloneDX (`*.cdx.json`) and SPDX (`*.spdx.json`) SBOMs. See
 [`SECURITY.md`](https://github.com/caniko/modde-rs/blob/trunk/SECURITY.md)
 for SBOM scanning and the full signing-key policy.
 

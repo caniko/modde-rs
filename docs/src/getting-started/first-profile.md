@@ -153,11 +153,12 @@ modde collisions --profile first-run
 
 The report groups conflicts by severity:
 
-| Level    | Meaning                  |
-| -------- | ------------------------ |
-| Critical | Will cause game issues   |
-| Major    | Likely visible problems  |
-| Cosmetic | Minor visual differences |
+| Level       | Meaning                                                       |
+| ----------- | ------------------------------------------------------------- |
+| `DANGEROUS` | Scripts, plugins, or DLLs that can crash or corrupt saves     |
+| `CONFIG`    | Configuration files that may change behaviour                 |
+| `COSMETIC`  | Visual/audio assets with low risk                             |
+| `UNKNOWN`   | Unclassified extensions                                       |
 
 Add `--all` to show cosmetic conflicts, which are hidden by default. To print
 ready-to-run commands that hide files that never win:
@@ -179,17 +180,20 @@ plugin load order are all covered in the
 
 ## 8. Deploy
 
+> **Warning:** Back up existing files in the game directory before your first
+> deploy. `modde deploy` stages the profile under
+> `<modde_data>/profiles/first-run/staging/` and can overwrite colliding paths
+> in the target directory. `modde rollback` is a staging-only restore that
+> consumes a separately preserved `staging.bak/` — it does not automatically
+> back up or restore the game directory.
+
 Now build the symlink farm and link it into the game directory:
 
 ```bash
 modde deploy --profile first-run --game skyrim-se
 ```
 
-Back up existing files in the game directory before your first deploy: deploy
-stages the profile under `<modde_data>/profiles/first-run/staging/` and can
-overwrite colliding paths in the target directory. `modde rollback` swaps back
-only when a previous deployment was separately preserved in `staging.bak/`.
-Check that deployed files match their sources with:
+Check that the enabled mods in the **store** are intact with:
 
 ```bash
 modde verify --profile first-run

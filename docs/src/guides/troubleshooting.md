@@ -287,8 +287,10 @@ another process; or the staging directory is incomplete.
 
 **Symptom:** a deployment left the game in a broken state.
 
-**Cause:** the most recent deploy produced an unwanted layout; the previous good
-state is preserved in `staging.bak/`.
+**Cause:** the most recent deploy produced an unwanted layout. Note that modde
+does **not** automatically preserve the previous staging tree; `modde rollback`
+only works if you (or external tooling) separately preserved `staging.bak/`
+before deploying.
 
 **Fix:**
 
@@ -296,8 +298,12 @@ state is preserved in `staging.bak/`.
 modde rollback --profile my-skyrim
 ```
 
-This atomically swaps back to the previous deployment. To check that deployed
-files still match their sources, run `modde verify --profile my-skyrim` (see
+This is a **staging-only** restore that consumes `staging.bak/` — it is not an
+atomic deployment restore, and running `modde deploy` afterwards on a
+store-backed profile rebuilds `staging` from the current profile state. To
+recover the game directory, restore the matching profile state and redeploy, or
+restore affected game files from your backup. To check enabled mods in the
+**store**, run `modde verify --profile my-skyrim` (see
 [Deployment → Verifying integrity](deployment.md#verifying-integrity)).
 
 ## Tool apply / revert failures

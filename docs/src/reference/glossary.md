@@ -46,10 +46,12 @@ Use `modde deploy` or `modde play`, which deploys before launching. See
 
 ### Rollback
 
-`modde rollback` swaps a profile's `staging` and `staging.bak` directories with
-atomic renames to restore a retained deploy state. Rollback fails without
-`staging.bak`. Afterward, rerun `modde deploy` to project the restored tree. See
-[Deployment & VFS](../guides/deployment.md#rollback).
+`modde rollback` is a staging-only restore that consumes a separately preserved
+`staging.bak` directory and renames it into place as `staging` (it is not an
+atomic deployment restore and fails without `staging.bak`). Do not run
+`modde deploy` on a store-backed profile expecting it to project the restored
+tree, because `materialize()` deletes and rebuilds `staging` from the current
+profile. See [Deployment & VFS](../guides/deployment.md#rollback).
 
 ## Ordering and conflicts
 
@@ -64,8 +66,9 @@ and `plugins.txt` control the sequence in which the engine loads Bethesda
 ### VFS / symlink farm
 
 The VFS (virtual filesystem) is the merged, modded view of the game's data
-directory that modde assembles as a **symlink farm**: symlinks pointing back at the
-content-addressed store, so the real install on disk stays pristine. Unlike MO2's
+directory that modde assembles as a **symlink farm** pointing back at the
+content-addressed store (back up existing target files before deploying, since
+colliding destination paths can be overwritten). Unlike MO2's
 USVFS — which hooks file-system calls per process — modde's symlinks live in the
 real filesystem and are globally visible to every process without API hooking. See
 [Deployment & VFS](../guides/deployment.md).

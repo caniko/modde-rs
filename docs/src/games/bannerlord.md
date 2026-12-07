@@ -33,7 +33,7 @@ On Linux, Steam runs Bannerlord through Proton. modde reads and writes the host 
 
 The mod directory is **`Modules/`** under the game install root. Each mod is a self-contained subdirectory (for example `Modules/MyAwesomeMod/`) that contains, at minimum, a `SubModule.xml` and usually a `bin/`, `ModuleData/`, `GUI/`, or `AssetPackages/` tree.
 
-modde deploys mods with its standard **symlink-farm VFS**: mods are staged in `~/.local/share/modde/staging/<profile>/` and then linked into `Modules/`, leaving the original game files untouched and the deployment fully reversible. Conflict resolution (later mods in the load order win) happens during the build phase. See [Deployment & VFS](../guides/deployment.md) for the full pipeline.
+modde deploys mods with its standard **symlink-farm VFS**: mods are staged in `<modde_data>/profiles/<profile>/staging/` and then linked into `Modules/`. Back up existing files in `Modules/` before deploying, since colliding target paths can be overwritten. Conflict resolution (later mods in the load order win) happens during the build phase. See [Deployment & VFS](../guides/deployment.md) for the full pipeline.
 
 ### Archive analysis (what modde does when you install a mod)
 
