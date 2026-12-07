@@ -196,18 +196,21 @@ Each Windows package installs `modde.exe` and `modde-ui.exe` on your `PATH`.
 
 Experimental channel. Once a Windows zip is published, download
 `modde-<version>-x86_64-windows.zip` from the
-[releases page](https://github.com/caniko/modde-rs/releases) and extract it.
-When the release workflow is configured with Authenticode signing credentials,
-the `.exe` artifacts are Authenticode-signed (otherwise the workflow emits a
-warning and publishes unsigned EXEs); verify the signature before running:
+[releases page](https://github.com/caniko/modde-rs/releases), verify the
+archive against the signed checksum manifest (see
+[Verifying releases](#verifying-releases)), and extract it. When the release
+workflow is configured with Authenticode signing credentials, the `.exe`
+artifacts are Authenticode-signed (otherwise the workflow emits a warning and
+publishes unsigned EXEs); on signed releases you can also check the Authenticode
+signatures:
 
 ```powershell
 Get-AuthenticodeSignature .\modde.exe
 Get-AuthenticodeSignature .\modde-ui.exe
 ```
 
-Both should report `Status : Valid`. On Linux you can verify the same files with
-`osslsigncode verify -in modde.exe`.
+On signed releases, both report `Status : Valid`. On Linux you can verify the
+same files with `osslsigncode verify -in modde.exe`.
 
 ## Cargo
 
@@ -306,8 +309,10 @@ Collections, and tool overlays — that deploy on activation:
 ```
 
 Install the base game through its launcher. modde waits for that install; it
-does not install the base game itself. See the
-[Home-Manager module reference](../configuration/hm-module.md) for all options.
+does not install the base game itself. Once the game is installed, set
+`gameDir`, switch `installMode` back to `"auto"` (or remove it), and rebuild.
+See the [Home-Manager module reference](../configuration/hm-module.md) for all
+options.
 You can also add the package directly to a system or user closure:
 
 ```nix

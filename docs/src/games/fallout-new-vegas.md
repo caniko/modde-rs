@@ -265,7 +265,8 @@ programs.modde = {
 
 If New Vegas is not installed yet, omit `gameDir` or set
 `installMode = "await-game"`; activation prints the next step and continues
-without failing, then deploys once you set `gameDir` and rebuild. See the
+without failing, then deploys once you set `gameDir`, switch `installMode` back
+to `"auto"` (or remove it), and rebuild. See the
 [Home-Manager Module](../configuration/hm-module.md) reference for every option.
 
 ### CLI

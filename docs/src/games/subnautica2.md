@@ -296,7 +296,9 @@ programs.modde = {
 
 If the game is not installed yet, omit `gameDir` or set
 `installMode = "await-game"`; activation prints the next step instead of failing.
-See the [Home-Manager module reference](../configuration/hm-module.md) for every
+Once the game is installed, set `gameDir`, switch `installMode` back to `"auto"`
+(or remove it), and rebuild. See the
+[Home-Manager module reference](../configuration/hm-module.md) for every
 option.
 
 ### CLI

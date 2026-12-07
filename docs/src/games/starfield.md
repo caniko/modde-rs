@@ -279,7 +279,8 @@ before the game is installed and let modde wait for the install:
       game = "starfield";
       # Wait for Steam/Proton to create the install before deploying.
       installMode = "await-game";
-      # Once Steam has installed the game, set the Data/-bearing install root:
+      # Once Steam has installed the game, set the Data/-bearing install root
+      # and switch installMode back to "auto" (or remove it):
       # gameDir = "/path/to/SteamLibrary/steamapps/common/Starfield";
     };
   };
@@ -287,8 +288,8 @@ before the game is installed and let modde wait for the install:
 ```
 
 After Steam has installed Starfield, set `gameDir` to the install root (the folder
-containing `Data/`) and rebuild; modde deploys the profile via its activation
-script.
+containing `Data/`), switch `installMode` back to `"auto"` (or remove it), and
+rebuild; modde deploys the profile via its activation script.
 
 ### CLI
 

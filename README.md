@@ -307,7 +307,8 @@ them on activation.
 
 Set `installMode = "await-game"` while the game is not installed yet. modde
 waits for Steam/Heroic-managed game installs and does not install the base game
-itself.
+itself. Once the game is installed, set `gameDir`, switch `installMode` back to
+`"auto"` (or remove it), and rebuild.
 
 Add the module to your home-manager imports from the flake:
 

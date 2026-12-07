@@ -294,7 +294,8 @@ programs.modde = {
 
 Declare the profile before the game is installed by omitting `gameDir` or setting
 `installMode = "await-game"`; activation prints the next step instead of failing.
-After Steam finishes installing, set `gameDir` and rebuild. See the
+After Steam finishes installing, set `gameDir`, switch `installMode` back to
+`"auto"` (or remove it), and rebuild. See the
 [Home-Manager Module](../configuration/hm-module.md) reference for every option.
 
 ### CLI workflow

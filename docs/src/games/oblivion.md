@@ -304,7 +304,8 @@ programs.modde.profiles.my-oblivion = {
 
 > Declare the profile before the game exists by leaving `gameDir` unset (or
 > `installMode = "await-game"`); activation prints the next step and continues.
-> modde never installs the base game itself.
+> Once installed, set `gameDir`, switch `installMode` back to `"auto"` (or
+> remove it), and rebuild. modde never installs the base game itself.
 
 ## See also
 

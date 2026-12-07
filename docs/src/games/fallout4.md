@@ -283,8 +283,9 @@ files use native Windows paths. modde runs natively on all three platforms.
 ```
 
 Once Steam has installed Fallout 4 and you have run it once, set `gameDir` to the
-install root (the folder containing `Fallout4.exe` and `Data/`) and rebuild;
-modde deploys the profile through its activation script.
+install root (the folder containing `Fallout4.exe` and `Data/`), switch
+`installMode` back to `"auto"` (or remove it), and rebuild; modde deploys the
+profile through its activation script.
 
 ### CLI
 

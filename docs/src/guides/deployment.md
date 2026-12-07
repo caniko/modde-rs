@@ -180,7 +180,8 @@ After rebuilding your NixOS / home-manager configuration, modde deploys profiles
 via an activation script when their prerequisites are present. Wabbajack
 profiles can wait non-fatally for the game install: set
 `installMode = "await-game"` or leave `gameDir` unset until Steam or Heroic has
-installed the game, then set `gameDir` and rebuild. For Home Manager Wabbajack
+installed the game, then set `gameDir`, switch `installMode` back to `"auto"`
+(or remove it), and rebuild. For Home Manager Wabbajack
 profiles, the install runs before deployment only when the configured `gameDir`
 exists and contains the expected game content directory (for example `Data/` for
 Skyrim SE); otherwise activation prints an awaiting message and continues.

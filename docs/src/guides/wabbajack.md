@@ -140,7 +140,9 @@ programs.modde.profiles.my-modlist = {
 ```
 
 Use `installMode = "await-game"` while the game is not installed yet. Activation
-will skip install/deploy and print the next step instead of failing.
+will skip install/deploy and print the next step instead of failing. Once the
+game is installed, set `gameDir`, switch `installMode` back to `"auto"` (or
+remove it), and rebuild.
 
 ## CLI installation
 
