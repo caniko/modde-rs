@@ -45,8 +45,10 @@ Subnautica 2 is registered with Steam launcher IDs only:
 
 modde reads `libraryfolders.vdf` and looks for `steamapps/common/Subnautica2` in
 each Steam library, including those on extra drives. Without a Heroic (GOG/Epic)
-mapping, non-Steam installs require `--game-dir` (CLI) or `gameDir` (home-manager).
-Run `modde detect` to check the resolved path before using it in a profile.
+mapping, for non-Steam installs add a `[[game_paths]]` entry to `settings.toml`
+(see [Settings file](../configuration/settings-file.md)); Home Manager `gameDir`
+is only read by Wabbajack profiles. Run `modde detect` to check the resolved path
+before using it in a profile.
 
 The install root is the directory that contains the UE project folder
 `Subnautica2/`. modde derives everything else from there:
@@ -296,9 +298,8 @@ programs.modde = {
 ```
 
 If the game is not installed yet, set `installMode = "await-game"`; activation
-prints the next step instead of failing. Once the game is installed, set
-`gameDir`, switch `installMode` back to `"auto"` (or remove it), and rebuild.
-See the
+prints the next step instead of failing. Once the game is installed, switch
+`installMode` back to `"auto"` (or remove it), and rebuild. See the
 [Home-Manager module reference](../configuration/hm-module.md) for every
 option.
 

@@ -255,16 +255,16 @@ before the game is installed and let modde wait for the Steam install:
 
     profiles.my-stardew = {
       game = "stardew-valley";
-      # Wait for Steam to install the game, then set gameDir, switch installMode to "auto" (or remove it), and rebuild.
+      # Wait for Steam to install the game, then switch installMode to "auto" (or remove it) and rebuild.
       installMode = "await-game";
     };
   };
 }
 ```
 
-Once Steam has installed the game, set `gameDir` to the resolved install path,
-switch `installMode` back to `"auto"` (or remove it), and rebuild; modde deploys
-the profile through its activation script. See the
+Once Steam has installed the game, switch `installMode` back to `"auto"` (or
+remove it), and rebuild; modde deploys the profile through its activation
+script. See the
 [Home-Manager module reference](../configuration/hm-module.md) for the full option
 set.
 

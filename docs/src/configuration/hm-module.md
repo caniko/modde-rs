@@ -120,7 +120,9 @@ full, authoritative list of built-in identifiers.
 Runtime path to the game installation. modde does **not** install base games; it
 waits for a launcher-managed install. `gameDir` is required for Wabbajack
 modlists that reference local vanilla game files — for example a Skyrim SE list
-built from the vanilla `Data` directory.
+built from the vanilla `Data` directory. Activation ignores `gameDir` for
+non-Wabbajack profiles (for non-Steam installs, add a `[[game_paths]]` entry to
+`settings.toml`; see [Settings file](settings-file.md)).
 
 - **Type:** `null`, `path`, or `str`
 - **Default:** `null`

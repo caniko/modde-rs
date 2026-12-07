@@ -159,7 +159,7 @@ programs.modde.profiles.my-bannerlord = {
 };
 ```
 
-After Steam has installed the game, set `gameDir` to the install path and switch `installMode = "auto"`, then rebuild your home-manager configuration; modde deploys the profile during activation.
+After Steam has installed the game, switch `installMode = "auto"` (or remove it), then rebuild your home-manager configuration; modde deploys the profile during activation (for non-Steam installs, add `[[game_paths]]` in `settings.toml`; Home Manager `gameDir` is Wabbajack-only).
 
 ### Imperative (CLI)
 

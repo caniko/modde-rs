@@ -52,9 +52,11 @@ Oblivion registers only Steam identifiers (`steam_app_id = "22330"`,
 `launcher_games()` matches the Steam App ID, and the standard Steam library scan
 finds `.../steamapps/common/Oblivion/`.
 
-If you install through a non-default path (or via Heroic/GOG), set the game
-directory explicitly — `gameDir` in the home-manager module, or `--game-dir` on
-the CLI — and modde will use that instead of probing Steam.
+If you install through a non-default path (or via Heroic/GOG), add a
+`[[game_paths]]` entry to `settings.toml` (see
+[Settings file](../configuration/settings-file.md)) so modde uses that path
+instead of probing Steam; Home Manager `gameDir` is only read by Wabbajack
+profiles.
 
 ## Mod directory and deploy strategy
 
@@ -304,8 +306,8 @@ programs.modde.profiles.my-oblivion = {
 
 > Declare the profile before the game exists by setting
 > `installMode = "await-game"`; activation prints the next step and continues.
-> Once installed, set `gameDir`, switch `installMode` back to `"auto"` (or
-> remove it), and rebuild. modde never installs the base game itself.
+> Once installed, switch `installMode` back to `"auto"` (or remove it), and
+> rebuild. modde never installs the base game itself.
 
 ## See also
 

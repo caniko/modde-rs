@@ -42,9 +42,11 @@ modde checks Fallout 4 launcher IDs in this order:
 2. **Heroic (GOG)** — GOG app ID `1998527297`, for the GOG build (on Linux/macOS
    run through Heroic + Proton/Wine; on Windows it runs natively).
 
-Fallout 4 has no Epic launcher mapping. If auto-detection fails, point modde
-at the directory containing `Fallout4.exe` and `Data/` with `gameDir`
-(home-manager) or `--game-dir` (CLI).
+Fallout 4 has no Epic launcher mapping. If auto-detection fails, add a
+`[[game_paths]]` entry to `settings.toml` pointing at the directory containing
+`Fallout4.exe` and `Data/` (see
+[Settings file](../configuration/settings-file.md)); Home Manager `gameDir` is
+only read by Wabbajack profiles.
 
 ### Proton prefix
 
@@ -282,8 +284,7 @@ files use native Windows paths. modde runs natively on all three platforms.
 }
 ```
 
-Once Steam has installed Fallout 4 and you have run it once, set `gameDir` to the
-install root (the folder containing `Fallout4.exe` and `Data/`), switch
+Once Steam has installed Fallout 4 and you have run it once, switch
 `installMode` back to `"auto"` (or remove it), and rebuild; modde deploys the
 profile through its activation script.
 

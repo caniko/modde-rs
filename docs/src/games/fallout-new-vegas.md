@@ -50,8 +50,9 @@ GOG/Epic ids:
 
 modde searches your Steam libraries for app `22380` at
 `steamapps/common/Fallout New Vegas`. Without a Heroic binding, modde cannot
-auto-detect GOG/Epic copies. For a non-Steam copy, set the directory with
-`--game-dir` on the CLI or `gameDir` in the home-manager module.
+auto-detect GOG/Epic copies. For a non-Steam copy, add a `[[game_paths]]` entry
+to `settings.toml` (see [Settings file](../configuration/settings-file.md));
+Home Manager `gameDir` is only read by Wabbajack profiles.
 
 The numeric Nexus game id is intentionally `None` for New Vegas: the
 `newvegas` **domain** is enough for URL-based installs and update tracking, but
@@ -264,9 +265,8 @@ programs.modde = {
 ```
 
 If New Vegas is not installed yet, set `installMode = "await-game"`; activation
-prints the next step and continues without failing, then deploys once you set
-`gameDir`, switch `installMode` back to `"auto"` (or remove it), and rebuild.
-See the
+prints the next step and continues without failing, then deploys once you switch
+`installMode` back to `"auto"` (or remove it), and rebuild. See the
 [Home-Manager Module](../configuration/hm-module.md) reference for every option.
 
 ### CLI

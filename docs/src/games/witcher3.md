@@ -254,8 +254,10 @@ native Windows location. modde runs natively on all three platforms.
   is missing. modde sets these automatically when it sees the DLL; if you install
   such a mod outside modde, you may need to set the override yourself via the
   `proton` tool.
-- **No Heroic auto-detect.** GOG/Epic copies are not auto-discovered; point the
-  profile's `gameDir` at the install directory explicitly.
+- **No Heroic auto-detect.** GOG/Epic copies are not auto-discovered; add a
+  `[[game_paths]]` entry to `settings.toml` (see
+  [Settings file](../configuration/settings-file.md)); Home Manager `gameDir` is
+  only read by Wabbajack profiles.
 
 ## Worked example
 
@@ -294,8 +296,8 @@ programs.modde = {
 
 Declare the profile before the game is installed by setting
 `installMode = "await-game"`; activation prints the next step instead of failing.
-After Steam finishes installing, set `gameDir`, switch `installMode` back to
-`"auto"` (or remove it), and rebuild. See the
+After Steam finishes installing, switch `installMode` back to `"auto"` (or
+remove it), and rebuild. See the
 [Home-Manager Module](../configuration/hm-module.md) reference for every option.
 
 ### CLI workflow

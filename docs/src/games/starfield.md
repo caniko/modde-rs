@@ -279,17 +279,15 @@ before the game is installed and let modde wait for the install:
       game = "starfield";
       # Wait for Steam/Proton to create the install before deploying.
       installMode = "await-game";
-      # Once Steam has installed the game, set the Data/-bearing install root
-      # and switch installMode back to "auto" (or remove it):
-      # gameDir = "/path/to/SteamLibrary/steamapps/common/Starfield";
+      # Once Steam has installed the game, switch installMode back to "auto" (or remove it).
+      # (For non-Steam installs, add [[game_paths]] in settings.toml; Home Manager gameDir is Wabbajack-only.)
     };
   };
 }
 ```
 
-After Steam has installed Starfield, set `gameDir` to the install root (the folder
-containing `Data/`), switch `installMode` back to `"auto"` (or remove it), and
-rebuild; modde deploys the profile via its activation script.
+After Steam has installed Starfield, switch `installMode` back to `"auto"` (or
+remove it), and rebuild; modde deploys the profile via its activation script.
 
 ### CLI
 

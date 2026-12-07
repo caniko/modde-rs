@@ -37,8 +37,9 @@ modde locates the install through its launcher IDs:
 | Heroic (GOG/Epic) | not registered |
 
 BG3 registers Steam only, with no Heroic app ids for GOG or Epic. For a
-non-Steam copy, set the install path with `--game-dir` (CLI) or `gameDir`
-(home-manager).
+non-Steam copy, add a `[[game_paths]]` entry to `settings.toml` (see
+[Settings file](../configuration/settings-file.md)); Home Manager `gameDir` is
+only read by Wabbajack profiles.
 
 ## Mod directory and path resolution
 
@@ -254,8 +255,8 @@ programs.modde = {
 ```
 
 If BG3 is not installed yet, set `installMode = "await-game"`; activation prints
-the next step and continues without failing. Once Steam has the game, set
-`gameDir`, switch `installMode` back to `"auto"` (or remove it), and rebuild.
+the next step and continues without failing. Once Steam has the game, switch
+`installMode` back to `"auto"` (or remove it), and rebuild.
 
 ### CLI
 
