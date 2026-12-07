@@ -193,7 +193,7 @@ Treat that skip as a blocker for the affected channel in production releases.
 | crates.io | per-crate `cargo publish` | stable only | Stable-only |
 | Homebrew tap | `caniko/homebrew-modde` formula | stable only | Staged |
 | winget | `Caniko.Modde` PR to `microsoft/winget-pkgs` | stable only; `WINGET_PAT` | Staged |
-| Scoop | `caniko/scoop-modde` bucket | stable only; `CODEBERG_TOKEN` | Wired; first release pending |
+| Scoop | `caniko/scoop-modde` bucket | stable only; `SCOOP_BUCKET_TOKEN` | Wired; first release pending |
 
 Only the Nix flake, home-manager module, and the Attic cache are live for end
 users. APT and Scoop are bootstrapped; each awaits its first successful
@@ -202,8 +202,8 @@ and the user-facing
 [docs/src/getting-started/installation.md](docs/src/getting-started/installation.md).
 
 - **Prerelease gating.** Tags matching `X.Y.Z-rc.N` / `-beta.N` / `-alpha.N`
-  run the full build, sign, smoke, Codeberg release, and Attic push, are marked
-  `prerelease: true` on Codeberg, and skip every stable-only channel
+  run the full build, sign, smoke, GitHub release, and Attic push, are marked
+  `prerelease: true` on GitHub, and skip every stable-only channel
   (crates.io, Homebrew, AUR, winget, Scoop, Flathub, APT). COPR still builds
   but lands in `caniko/modde-rs-testing`.
 - **Windows binaries are repackaged as `.zip`** alongside the `.tar.gz` for
@@ -215,12 +215,12 @@ and the user-facing
   (write access), with temporary host-key and GPG handling. The public Pages
   endpoint is `https://apt.modde.tartanoglu.com/`; the repository signing-key
   fingerprint and key-rotation procedure are documented in [SECURITY.md](SECURITY.md).
-- **Scoop uses the shared Codeberg credential**: Simit's release template maps
-  the `CODEBERG_TOKEN` Actions secret to its bucket-publish environment, and
-  updates `caniko/scoop-modde/bucket/modde.json` from the tagged Codeberg
+- **Scoop uses `SCOOP_BUCKET_TOKEN`**: Simit's release template maps
+  the `SCOOP_BUCKET_TOKEN` Actions secret to its bucket-publish step, and
+  updates `caniko/scoop-modde/bucket/modde.json` from the tagged GitHub
   release ZIP.
 - **macOS/Windows artifacts are experimental.** They build in CI but there is no
-  published Codeberg release asset for them yet; do not advertise them as
+  published GitHub release asset for them yet; do not advertise them as
   shipped.
 
 ### Website and Codeberg Pages
@@ -282,14 +282,14 @@ publish a hotfix. After the release is out, either cherry-pick the fix back to
 
 ### Release announcements
 
-Stable tags announce after the Codeberg release is created. Prerelease tags do
-not announce. Configure these Forgejo secrets to enable announcements:
+Stable tags announce after the GitHub release is created. Prerelease tags do
+not announce. Configure these GitHub Actions secrets to enable announcements:
 
 - `MASTODON_TOKEN` and `MASTODON_BASE_URL`, for example `https://fosstodon.org`
 - `MATRIX_TOKEN`, `MATRIX_HOMESERVER`, and `MATRIX_ROOM`
 
 When any of those secrets are absent, CI logs a skip and keeps the release
-running. The announcement body includes the Codeberg release URL and the first
+running. The announcement body includes the GitHub release URL and the first
 five lines from the matching `CHANGELOG.md` section.
 
 ### Yank / withdraw a release
@@ -302,7 +302,7 @@ VERSION=0.2.1
 ```
 
 - crates.io: `cargo yank --version "$VERSION" -p modde`; repeat for every published crate at that version.
-- Codeberg release: delete or mark the release draft-only from the Codeberg UI, then delete the tag only if the tag itself is invalid: `git push origin ":refs/tags/${VERSION}"`.
+- GitHub release: delete or mark the release draft-only from the GitHub UI, then delete the tag only if the tag itself is invalid: `git push origin ":refs/tags/${VERSION}"`.
 - Homebrew tap: in `caniko/homebrew-modde`, revert the formula bump commit with `git revert <commit> && git push`.
 - Debian / Ubuntu apt (once the channel is live): publish a corrected stable release to `https://modde.rs/apt/`, or temporarily remove the affected `.deb` entries from the served APT tree and force-push the rebuilt `pages` branch.
 - AUR: revert the affected package repo commit and push. Use `git push --force-with-lease` only if the bad commit must disappear from the AUR history.
@@ -330,7 +330,7 @@ Releases have two supply-chain gates:
 - **SBOMs ship with every release.** The release generates both a CycloneDX JSON
   SBOM (`modde-<version>.cdx.json`) and an SPDX 2.3 JSON SBOM
   (`modde-<version>.spdx.json`) from the workspace `Cargo.lock`, uploads both to
-  the Codeberg release, lists them in `SHA256SUMS.txt`, and signs/attests them
+  the GitHub release, lists them in `SHA256SUMS.txt`, and signs/attests them
   with the same Sigstore step as the binaries. The human-readable
   `THIRD_PARTY_LICENSES.html` continues to ship alongside them. Consuming and
   scanning the SBOMs (grype / osv-scanner) is documented in
