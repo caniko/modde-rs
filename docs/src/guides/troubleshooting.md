@@ -298,12 +298,15 @@ before deploying.
 modde rollback --profile my-skyrim
 ```
 
-This is a **staging-only** restore that consumes `staging.bak/` — it is not an
-atomic deployment restore, and running `modde deploy` afterwards on a
-store-backed profile rebuilds `staging` from the current profile state. To
-recover the game directory, restore the matching profile state and redeploy, or
-restore affected game files from your backup. To check enabled mods in the
-**store**, run `modde verify --profile my-skyrim` (see
+This is a **staging-only** restore that consumes `staging.bak/` — the two
+renames are not atomic as a pair (a failure between them can leave `staging`
+unavailable), it is not an atomic deployment restore, and running
+`modde deploy` afterwards on a store-backed profile rebuilds `staging` from the
+current profile state. Rebuilding/redeploying a profile projects that profile's
+files, but does **not** recover overwritten original files or reliably remove
+paths absent from the restored profile; restore affected game directory paths
+from your backup separately. To check store readability for enabled mods, run
+`modde verify --profile my-skyrim` (see
 [Deployment → Verifying integrity](deployment.md#verifying-integrity)).
 
 ## Tool apply / revert failures

@@ -66,9 +66,10 @@ Directory matching for the bare-layout heuristics is case-insensitive, so
 `Mods` / `mods` and `PlayerProfiles` / `playerprofiles` are both recognised.
 
 The deploy strategy is modde's standard symlink farm: `.pak` files are staged
-and symlinked into the resolved `Mods/` directory, leaving the original install
-untouched and fully reversible. See [Deployment & VFS](../guides/deployment.md)
-for the build → materialize → deploy pipeline.
+and symlinked into the resolved `Mods/` directory. Back up existing files in
+`Mods/` before deploying, since colliding target paths can be overwritten. See
+[Deployment & VFS](../guides/deployment.md) for the build → materialize →
+deploy pipeline.
 
 ## What scanning finds
 

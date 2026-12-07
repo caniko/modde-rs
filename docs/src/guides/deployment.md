@@ -209,7 +209,10 @@ preserved `staging.bak` directory and renames it into place as `staging`:
 modde rollback --profile my-skyrim
 ```
 
-On a single filesystem, the directory renames are atomic for `staging` itself:
+Each individual directory rename is atomic on a single filesystem, but the
+two-rename sequence is **not** atomic as a pair — when `staging` already
+exists, there is a window where `staging` is absent, and a failure between the
+two renames can leave `staging` unavailable:
 
 - If a current `staging` exists, it is renamed aside to `staging.old`,
   `staging.bak` is renamed into place as `staging`, and `staging.old` is
@@ -226,9 +229,10 @@ Rollback is **not** an atomic deployment restore: it only swaps the staging
 directory and does not re-project files into the game directory. Do **not** run
 `modde deploy` expecting it to project the restored staging tree on a
 store-backed profile, because `materialize()` removes and rebuilds `staging`
-from the current profile state. To restore the game directory, restore the
-matching profile state and redeploy, or restore the affected game files from
-your backup.
+from the current profile state. Rebuilding and redeploying a profile projects
+the selected profile, but it does **not** recover overwritten original files or
+reliably remove paths absent from the restored profile; restore affected game
+directory paths from your backup separately.
 
 ## Wabbajack profiles
 
@@ -254,36 +258,43 @@ Wabbajack lists and their tools expect. See the
 modde verify --profile my-skyrim
 ```
 
-`verify` walks every enabled mod's store directory, hashes each file with xxHash,
-and checks symlink health. It reports:
+`verify` is a **store readability** check: it walks every enabled mod's store
+directory, reads each file through xxHash (discarding the computed hash without
+comparing against a stored manifest), and checks whether symlink targets exist
+inside the store. It does **not** verify deployed symlinks in the game
+directory. It reports:
 
 - **Total files checked**
 - **Missing** — enabled mods absent from the store, or files that vanished
-- **Mismatches/errors** — files it could not hash, and any
+- **Mismatches/errors** — files it could not read/hash, and any
   `broken symlink -> <target>` where the link target no longer exists
 
-A clean run prints `All files OK.` This is the fastest way to spot a store entry
-deleted after deployment.
+A clean run prints `All files OK.` This spots missing or unreadable store
+entries, not content tampering or game-directory drift.
 
 ## Vanilla (stock) snapshots
 
-A stock snapshot records the *original* game installation so you can detect
-changes to vanilla files, including changes from mods, tools, or a failed deployment:
+A stock snapshot saves a copy or hardlinked view of the game installation and
+records its file hashes so you can check the **saved snapshot's own integrity**:
 
 ```bash
 # Capture a snapshot of the detected install
 modde stock snapshot skyrim-se
 
-# Re-verify the install against the snapshot later
+# Check the saved snapshot's integrity later
 modde stock verify skyrim-se
 ```
 
-`snapshot` detects the install directory via the game plugin, records the stock
-file set, and prints the snapshot path and file count. `verify` re-checks the
-current install against the recorded snapshot and prints either
+`snapshot` detects the install directory via the game plugin, captures the
+stock file set, and prints the snapshot path and file count. `stock verify`
+hashes the **saved snapshot** against its recorded digests (it does not diff
+the live game directory against the snapshot) and prints either
 `Stock snapshot for <game>: OK` or
-`Stock snapshot for <game>: MISMATCH (re-snapshot recommended)`. Take the
-snapshot *before* you first deploy mods, while the game is genuinely vanilla.
+`Stock snapshot for <game>: MISMATCH (re-snapshot recommended)`. Note that when
+the snapshot uses hardlinks on the same filesystem, hardlinked snapshot files
+share inodes with the live install — in-place writes mutate both, so a
+hardlinked snapshot is **not** an independent backup. Take an independent
+backup *before* you first deploy mods.
 
 ## See also
 

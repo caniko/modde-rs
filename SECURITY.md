@@ -54,20 +54,29 @@ against `keys/maintainers.gpg` before publishing artifacts.
 
 Download the artifact you want, `SHA256SUMS.txt`, and
 `SHA256SUMS.txt.minisig` from the same GitHub release. Verify the signed
-checksum manifest first:
+checksum manifest first, then select and verify the exact manifest entry for
+your artifact (do not use `--ignore-missing`, which can succeed by matching a
+different file):
 
 ```sh
-minisign -Vm SHA256SUMS.txt -p keys/minisign.pub
-sha256sum -c SHA256SUMS.txt --ignore-missing
+ARTIFACT="modde-<version>-x86_64-linux.tar.gz"
+minisign -Vm SHA256SUMS.txt -p keys/minisign.pub \
+  && entry="$(awk -v f="$ARTIFACT" '$2 == f' SHA256SUMS.txt)" \
+  && test "$(printf '%s\n' "$entry" | wc -l)" -eq 1 \
+  && test -n "$entry" \
+  && printf '%s\n' "$entry" | sha256sum -c -
 ```
 
 The minisign public key is pinned in `keys/minisign.pub`. If this key changes,
 treat the release as a key-rotation event and verify the new key from an
 independent maintainer-controlled channel before trusting it.
 
-Tarballs, AppImages, `.deb` packages, `.exe` binaries, and source RPMs also ship
-with Sigstore signature bundles (`.cosign.bundle`) and SLSA provenance bundles
-(`.intoto.bundle`).
+Published release archives and packages (`.tar.gz`, `.zip`, `.AppImage`, `.deb`,
+and `.src.rpm`) ship with Sigstore signature bundles (`.cosign.bundle`) and
+SLSA provenance bundles (`.intoto.bundle`). Standalone `.exe` binaries are
+packaged inside the Windows archives rather than uploaded individually or
+listed in `SHA256SUMS.txt` (although the release workflow also generates
+`.cosign.bundle`/`.intoto.bundle` files for staged `.exe` binaries).
 
 For keyless GitHub Actions OIDC releases, pin both the GitHub Actions OIDC
 issuer and the tagged release workflow identity:
@@ -96,9 +105,11 @@ install.
 If GitHub Actions OIDC is accepted by Sigstore, CI uses keyless Fulcio/Rekor
 signing. If keyless signing fails and `COSIGN_PRIVATE_KEY` is configured, CI
 falls back to key-backed signing with the `COSIGN_PRIVATE_KEY` and
-`COSIGN_PASSWORD` GitHub Actions secrets; verify key-backed bundles with
-`cosign verify-blob --key <cosign.pub> --bundle ...` and
-`cosign verify-blob-attestation --key <cosign.pub> --type slsaprovenance1 --bundle ...`
+`COSIGN_PASSWORD` GitHub Actions secrets; verify key-backed bundles using an
+independently authenticated maintainer Cosign public key (verified out-of-band
+rather than downloaded unverified alongside the release) via
+`cosign verify-blob --key <verified-cosign.pub> --bundle ...` and
+`cosign verify-blob-attestation --key <verified-cosign.pub> --type slsaprovenance1 --bundle ...`
 instead of OIDC certificate flags. Minisign key rotation requires generating a
 new offline keypair, updating `keys/minisign.pub`, replacing the GitHub Actions
 `MINISIGN_SECRET_KEY` and `MINISIGN_PASSWORD` secrets, and publishing a signed
@@ -152,17 +163,18 @@ CCFE4A8461DF8778F5227684B6DB8F177A951E1B
 
 That fingerprint is the trust anchor for the APT channel; pin it rather than
 trusting the served key file blindly. The public key is published at
-`dist/apt/key.gpg.asc` (and, once the channel is live, at
-`https://apt.modde.tartanoglu.com/key.gpg.asc`). Install the repository key into a keyring
-and confirm the fingerprint before adding the source entry:
+`https://apt.modde.tartanoglu.com/key.gpg.asc`. Verify that the downloaded key
+contains **exactly one primary key** matching the pinned fingerprint before
+installing it into `/etc/apt/keyrings/` or enabling the APT source:
 
 ```sh
-install -d -m 0755 /etc/apt/keyrings
-curl -fsSL https://apt.modde.tartanoglu.com/key.gpg.asc | gpg --dearmor > /etc/apt/keyrings/modde.gpg
-# Confirm the fingerprint matches before trusting the key:
-gpg --show-keys --with-colons /etc/apt/keyrings/modde.gpg \
-  | awk -F: '/^fpr:/ {print $10; exit}'
-# Expect: CCFE4A8461DF8778F5227684B6DB8F177A951E1B
+tmp_key="$(mktemp)"
+curl -fsSL https://apt.modde.tartanoglu.com/key.gpg.asc | gpg --dearmor -o "$tmp_key"
+fprs="$(gpg --show-keys --with-colons "$tmp_key" | awk -F: '/^pub:/{p=1;next} /^sub:/{p=0} p && /^fpr:/{print $10}')"
+test "$fprs" = "CCFE4A8461DF8778F5227684B6DB8F177A951E1B"
+sudo install -d -m 0755 /etc/apt/keyrings
+sudo install -m 0644 "$tmp_key" /etc/apt/keyrings/modde.gpg
+rm -f "$tmp_key"
 echo "deb [signed-by=/etc/apt/keyrings/modde.gpg] https://apt.modde.tartanoglu.com/ stable main" \
   | sudo tee /etc/apt/sources.list.d/modde.list
 ```
@@ -171,15 +183,15 @@ The APT `Release` file must be signed with this same key; a fingerprint
 mismatch surfaces as a `NO_PUBKEY` or `signed-by` error on `apt update`.
 
 APT repository signing-key rotation is independent from release transport. To
-rotate the signing key, generate a new repository-only GPG key, update the
-public key published at `dist/apt/key.gpg.asc`, replace the GitHub Actions
-secret `MODDE_APT_REPO_GPG_KEY` (and optional passphrase secret if used)
-together with the three repository variables `MODDE_APT_REPO_GPG_KEY_ID`,
-`MODDE_APT_REPO_GPG_FINGERPRINT`, and `MODDE_APT_REPO_GPG_PUBLIC_KEY`, publish
-a signed release note that names both old and new fingerprints, and keep the
-old public key available long enough for users to migrate. Rotate
-`MODDE_APT_REPO_SSH_KEY` only if the APT repository push key itself is
-compromised.
+rotate the signing key, generate a new repository-only GPG key, publish the
+new public key at `https://apt.modde.tartanoglu.com/key.gpg.asc`, replace the
+GitHub Actions secret `MODDE_APT_REPO_GPG_KEY` (and optional passphrase secret
+if used) together with the three repository variables
+`MODDE_APT_REPO_GPG_KEY_ID`, `MODDE_APT_REPO_GPG_FINGERPRINT`, and
+`MODDE_APT_REPO_GPG_PUBLIC_KEY`, publish a signed release note that names both
+old and new fingerprints, and keep the old public key available long enough for
+users to migrate. Rotate `MODDE_APT_REPO_SSH_KEY` only if the APT repository
+push key itself is compromised.
 
 ### APT Repository Push Key
 

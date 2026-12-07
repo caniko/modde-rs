@@ -66,8 +66,8 @@ itself reads plugins, meshes, textures, sound, and BSAs from.
 
 The symlink farm stages mod files, picks the winner at each relative path by
 load order, and links the winning paths into `Data/` rather than copying mod
-contents there. This standard **symlink-farm** virtual filesystem keeps the base
-install clean and each deploy reversible. See [Deployment & VFS](../guides/deployment.md).
+contents there. Back up existing files in `Data/` before deploying, since
+colliding target paths can be overwritten. See [Deployment & VFS](../guides/deployment.md).
 
 When modde unpacks a downloaded archive, the Gamebryo plugin's
 `analyze_mod_archive` looks for a top-level `Data/` directory inside the

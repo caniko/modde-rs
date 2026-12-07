@@ -125,9 +125,14 @@ yay -S modde-bin
 sudo dnf copr enable caniko/modde-rs
 sudo dnf install modde
 
-# Planned Debian / Ubuntu (apt)
+# Planned Debian / Ubuntu (apt) — verify the single primary key fingerprint first
+tmp_key="$(mktemp)"
+curl -fsSL https://apt.modde.tartanoglu.com/key.gpg.asc | gpg --dearmor -o "$tmp_key"
+fprs="$(gpg --show-keys --with-colons "$tmp_key" | awk -F: '/^pub:/{p=1;next} /^sub:/{p=0} p && /^fpr:/{print $10}')"
+test "$fprs" = "CCFE4A8461DF8778F5227684B6DB8F177A951E1B"
 sudo install -d -m 0755 /etc/apt/keyrings
-curl -fsSL https://apt.modde.tartanoglu.com/key.gpg.asc | sudo gpg --dearmor -o /etc/apt/keyrings/modde.gpg
+sudo install -m 0644 "$tmp_key" /etc/apt/keyrings/modde.gpg
+rm -f "$tmp_key"
 echo "deb [signed-by=/etc/apt/keyrings/modde.gpg] https://apt.modde.tartanoglu.com/ stable main" \
   | sudo tee /etc/apt/sources.list.d/modde.list
 sudo apt update && sudo apt install modde

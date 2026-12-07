@@ -68,8 +68,13 @@ builds are intended for the separate `caniko/modde-rs-testing` project.
 ### Debian / Ubuntu (apt)
 
 ```bash
+tmp_key="$(mktemp)"
+curl -fsSL https://apt.modde.tartanoglu.com/key.gpg.asc | gpg --dearmor -o "$tmp_key"
+fprs="$(gpg --show-keys --with-colons "$tmp_key" | awk -F: '/^pub:/{p=1;next} /^sub:/{p=0} p && /^fpr:/{print $10}')"
+test "$fprs" = "CCFE4A8461DF8778F5227684B6DB8F177A951E1B"
 sudo install -d -m 0755 /etc/apt/keyrings
-curl -fsSL https://apt.modde.tartanoglu.com/key.gpg.asc | sudo gpg --dearmor -o /etc/apt/keyrings/modde.gpg
+sudo install -m 0644 "$tmp_key" /etc/apt/keyrings/modde.gpg
+rm -f "$tmp_key"
 echo "deb [signed-by=/etc/apt/keyrings/modde.gpg] https://apt.modde.tartanoglu.com/ stable main" \
   | sudo tee /etc/apt/sources.list.d/modde.list
 sudo apt update
@@ -156,9 +161,8 @@ xattr -dr com.apple.quarantine modde modde-ui
 ./modde --help
 ```
 
-Later runs need no further steps. For notarized binaries (Apple Developer ID,
-$99/yr), [open an issue](https://github.com/caniko/modde-rs/issues) to fund or
-contribute notarization.
+Later runs need no further steps. Notarized binaries require an Apple Developer
+ID ($99/yr) and are not currently funded.
 
 ## Windows
 
@@ -322,18 +326,26 @@ workspace links against.
 
 ## Verifying releases
 
-Every release is built from a GPG-signed Git tag, and every artifact ships with a
-signed checksum manifest. Tarballs, AppImages, and source RPMs additionally ship
-Sigstore bundles and SLSA provenance.
+Every release is built from a GPG-signed Git tag, and every uploaded release
+asset is covered by a signed checksum manifest. Published release archives and
+packages (`.tar.gz`, `.zip`, `.AppImage`, `.deb`, and `.src.rpm`) additionally
+ship Sigstore bundles and SLSA provenance (standalone `.exe` binaries are
+packaged inside the Windows archives rather than uploaded individually or
+listed in `SHA256SUMS.txt`).
 
 ### Step 1 — verify the signed checksum manifest
 
 Download the artifact plus `SHA256SUMS.txt` and `SHA256SUMS.txt.minisig` from the
-same release, then:
+same release, verify the manifest signature first, and then check the single
+matching entry for your artifact:
 
 ```bash
-minisign -Vm SHA256SUMS.txt -p keys/minisign.pub
-sha256sum -c SHA256SUMS.txt --ignore-missing
+ARTIFACT="modde-<version>-x86_64-linux.tar.gz"
+minisign -Vm SHA256SUMS.txt -p keys/minisign.pub \
+  && entry="$(awk -v f="$ARTIFACT" '$2 == f' SHA256SUMS.txt)" \
+  && test "$(printf '%s\n' "$entry" | wc -l)" -eq 1 \
+  && test -n "$entry" \
+  && printf '%s\n' "$entry" | sha256sum -c -
 ```
 
 The minisign public key is pinned at `keys/minisign.pub`. Treat any change as a
@@ -344,7 +356,8 @@ maintainer-controlled channel before trusting it.
 
 For keyless GitHub Actions OIDC releases, pin both the OIDC issuer and the
 tagged release workflow identity (for key-backed fallback releases, pass
-`--key <cosign.pub>` instead of the certificate flags — see `SECURITY.md`):
+`--key <verified-cosign.pub>` using an independently authenticated maintainer
+public key instead of the certificate flags — see `SECURITY.md`):
 
 ```bash
 cosign verify-blob \

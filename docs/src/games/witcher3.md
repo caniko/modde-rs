@@ -68,15 +68,14 @@ REDkit/REDmod-style roots: `mods/`, `dlc/`, `bin/`, and `content/`.
 
 - **Multi-root overlay** — If the staged content already contains any of
   `mods/`, `dlc/`, `bin/`, or `content/` at its top level, modde symlinks those
-  roots straight into the install (a symlink farm, leaving the original game
-  files untouched). This is what most archive mods that bundle their own
-  `mods/modFoo/` directory will hit.
+  roots straight into the install. This is what most archive mods that bundle
+  their own `mods/modFoo/` directory will hit.
 - **Single mod-root deploy** — Otherwise modde treats the staged tree as the
   contents of one mod and deploys it into the resolved mod root under `mods/`.
 
-Either way deployment is non-destructive and reversible — see
-[Deployment & VFS](../guides/deployment.md) for the build → materialize → deploy
-pipeline and `modde rollback`.
+Back up existing files in the game directory before deploying, since colliding
+target paths can be overwritten. See [Deployment & VFS](../guides/deployment.md)
+for the build → materialize → deploy pipeline and `modde rollback` limits.
 
 ### Archive analysis
 
