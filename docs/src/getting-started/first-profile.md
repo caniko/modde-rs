@@ -47,15 +47,15 @@ release verification. From here on, the walkthrough assumes `modde` is on your
 
 ## 2. Configure Nexus authentication
 
-Save your Nexus API key to the system keyring once:
+Save your Nexus API key once:
 
 ```bash
 modde nexus auth
 ```
 
-modde prompts for the key and stores it in your OS keyring: secret-service on
-Linux, Keychain on macOS, or Credential Manager on Windows. Verify the key and
-check your Premium status with:
+modde prompts for the key (or reads `NEXUS_API_KEY` if set), validates it, and
+writes it to `<config_dir>/modde/nexus_api_key` (mode `0600` on Unix). Re-check
+validity and your Premium status anytime with:
 
 ```bash
 modde nexus status

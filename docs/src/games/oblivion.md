@@ -285,8 +285,6 @@ modde save adopt --game oblivion --profile my-oblivion
 ```nix
 programs.modde.profiles.my-oblivion = {
   game = "oblivion";
-  # Set once Steam has installed the game; until then use installMode = "await-game".
-  gameDir = "/home/me/.local/share/Steam/steamapps/common/Oblivion";
   installMode = "auto";
 
   tools = {

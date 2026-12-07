@@ -241,10 +241,6 @@ programs.modde = {
     game = "baldurs-gate3";
     installMode = "auto";
 
-    # Point at the Steam install. modde derives the in-prefix Mods/ and
-    # modsettings.lsx from this path automatically.
-    gameDir = "/home/me/.local/share/Steam/steamapps/common/Baldurs Gate 3";
-
     tools = {
       gamemode.enable = true;
       # Keep modde's prefix targeting aligned with the game's actual prefix.

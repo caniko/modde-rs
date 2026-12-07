@@ -352,9 +352,10 @@ through, because a single wrong file can corrupt the whole load order silently.
 
 ### Missing authored / manual archives
 
-If `assess` lists manual archives, run `modde wabbajack manual-links` to get the
-exact URLs and target store paths, fetch them by hand (or with
-`acquire-missing --browser-controller`), and `import-archive` them. If an
+If `assess` lists manual archives, run `modde wabbajack manual-links <list>`
+(pass `--json` to include target store paths) to get the exact URLs, fetch them
+by hand (or with `acquire-missing --browser-controller`), and `import-archive`
+them. If an
 authored-files archive has truly vanished upstream and you have no backup, you
 cannot reproduce that exact file — switch the install to `--missing-archive-policy
 omit-mods` to drop just the affected mods, after reviewing the

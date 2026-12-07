@@ -41,7 +41,9 @@ titles.
 
 modde finds Starfield in your Steam libraries by App ID (`1716740`) and folder
 name `Starfield`. Without registered Heroic GOG or Epic IDs, auto-detection
-looks to Steam. For other sources, point the profile at the install directory.
+looks to Steam. For other sources, add a `[[game_paths]]` entry to
+`settings.toml` (see [Settings file](../configuration/settings-file.md));
+Home Manager `gameDir` is Wabbajack-only.
 
 Starfield runs through Proton on Linux. modde reads `plugins.txt` and the
 per-profile INI files from the Steam compatibility prefix, not a native Linux

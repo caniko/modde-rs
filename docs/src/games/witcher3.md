@@ -272,7 +272,6 @@ programs.modde = {
   profiles.my-witcher3 = {
     game = "witcher3";
     installMode = "auto";
-    gameDir = "/home/me/.local/share/Steam/steamapps/common/The Witcher 3";
 
     tools = {
       gamemode.enable = true;

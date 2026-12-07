@@ -171,7 +171,7 @@ directory defaults to `<modde_data>/downloads/`; the `download_dir` key in
 | `NEXUS_API_KEY`              | Nexus API key, read directly from the environment (see [precedence](#nexus-api-key-precedence))     |
 | `NEXUS_API_KEY_FILE`         | Path to a file containing the Nexus API key — sops-nix / agenix friendly; set by the home-manager module |
 | `MODDE_NO_UPDATE_CHECK`      | When set to `1`/`true`/`yes`/`on`, disables the startup update check regardless of `settings.toml`  |
-| `MODDE_UPDATE_CHECK_URL`     | Override the release endpoint queried by the update check (defaults to the Codeberg releases API)   |
+| `MODDE_UPDATE_CHECK_URL`     | Override the release endpoint queried by the update check (defaults to the GitHub releases API)     |
 | `MODDE_DATABASE_BACKEND`     | Override the storage backend. Accepts `sqlite`, `postgres`, `postgresql`, or `pg`                    |
 | `MODDE_DATABASE_URL`         | PostgreSQL connection URL; wins over discrete PostgreSQL connection fields                           |
 | `MODDE_DATABASE_HOST`        | PostgreSQL host when no URL is set                                                                  |
@@ -287,14 +287,16 @@ If none yield a key, modde reports
   dir, `NEXUS_API_KEY` / `NEXUS_API_KEY_FILE` for the key, `MODDE_NO_UPDATE_CHECK`
   for the update check, and `MODDE_DATABASE_*` / `MODDE_DB_PASSWORD_FILE` for
   database selection. They take effect regardless of `settings.toml`.
-- The **system keyring** is the recommended interactive store for the Nexus key
-  (set it with `modde nexus auth`); it outranks `NEXUS_API_KEY_FILE` and the
-  legacy `settings.toml` key, but is itself outranked by `NEXUS_API_KEY` and the
-  modde-owned config file.
+- The **modde config file** (`<config_dir>/modde/nexus_api_key`, written by
+  `modde nexus auth` and the GUI Settings view) is the default interactive store
+  for the Nexus key. A **system keyring** entry (if populated separately) is
+  still read after `NEXUS_API_KEY` and outranks `NEXUS_API_KEY_FILE` and the
+  legacy `settings.toml` key.
 
-On every platform, use the CLI/GUI to manage `settings.toml` and the keyring or
-environment for the Nexus key. On Nix, the home-manager module adds declarative
-profiles and `nexus.apiKeyFile` without replacing the settings file.
+On every platform, use the CLI/GUI to manage `settings.toml` and modde's Nexus
+key file (or supply the key via the environment or keyring). On Nix, the
+home-manager module adds declarative profiles and `nexus.apiKeyFile` without
+replacing the settings file.
 
 ## See also
 

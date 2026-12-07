@@ -273,8 +273,7 @@ natively on all three platforms.
 
 ### Home-Manager profile
 
-A minimal declarative Subnautica 2 profile. Point `gameDir` at the Steam install
-(the directory containing `Subnautica2/`), and let activation manage the rest.
+A minimal declarative Subnautica 2 profile; modde auto-detects the Steam install.
 
 ```nix
 programs.modde = {
@@ -283,8 +282,6 @@ programs.modde = {
   profiles.subnautica2-modded = {
     game = "subnautica2";
     installMode = "auto";
-    gameDir =
-      "/home/me/.local/share/Steam/steamapps/common/Subnautica2";
 
     tools = {
       # Engine-agnostic overlays work fine on this Proton title.

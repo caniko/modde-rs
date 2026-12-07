@@ -618,11 +618,11 @@ only, leaving `gameDir` unset also skips installation/deployment; non-Wabbajack
 profiles require `installMode = "await-game"`). home-manager activation prints
 the next step and continues without failing.
 
-After installing the game through Steam or Heroic, set `gameDir` to its install
-directory and use `installMode = "auto"`. The next activation installs the
-Wabbajack profile (if its lock info is missing), then deploys it and applies the
-configured tools. For non-Wabbajack profiles, activation simply runs
-`modde deploy` and applies tools.
+After installing the game through Steam or Heroic, use `installMode = "auto"`
+(and for Wabbajack profiles, set `gameDir` to the install directory). The next
+activation installs the Wabbajack profile (if its lock info is missing), then
+deploys it and applies the configured tools. For non-Wabbajack profiles,
+activation simply runs `modde deploy` and applies tools.
 
 ## See also
 

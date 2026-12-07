@@ -25,7 +25,7 @@ The `Partial` rating reflects missing features: modde has no Bannerlord-aware lo
 
 ## How modde detects the install
 
-modde searches Steam libraries for app id **`261550`** first, then falls back to the default directory name **`Mount & Blade II Bannerlord`**. Bannerlord is a Steam title with no registered Heroic (GOG/Epic) ids. For a non-Steam install, pass `--game-dir` (see the [worked example](#worked-example)).
+modde searches Steam libraries for app id **`261550`** first, then falls back to the default directory name **`Mount & Blade II Bannerlord`**. Bannerlord is a Steam title with no registered Heroic (GOG/Epic) ids. For a non-Steam install, add a `[[game_paths]]` entry to `settings.toml` (see [Settings file](../configuration/settings-file.md)); Home Manager `gameDir` is Wabbajack-only.
 
 On Linux, Steam runs Bannerlord through Proton. modde reads and writes the host paths directly: `Modules/` in the game install and the save directory under `$HOME/Documents`. Proton maps those paths into Windows, so you usually don't need to enter the prefix to manage mods. modde records `bin/Win64_Shipping_Client/` relative to the install root as the Windows executable directory for tools and launch integrations.
 
@@ -148,10 +148,7 @@ Define a Bannerlord profile and wait for the game to be installed before modde d
 ```nix
 programs.modde.profiles.my-bannerlord = {
   game = "bannerlord";
-  # Point at the real Steam install once it exists; until then modde
-  # prints an awaiting message instead of failing activation.
   installMode = "await-game";
-  # gameDir = "/home/you/.steam/steam/steamapps/common/Mount & Blade II Bannerlord";
 
   tools.proton.settings = {
     version_mode = "launcher_default";
@@ -179,8 +176,7 @@ modde scan --game bannerlord --import-to my-bannerlord
 modde collisions --profile my-bannerlord
 
 # 5. Deploy the symlink farm into the game's Modules/ directory
-modde deploy --profile my-bannerlord --game bannerlord \
-  --game-dir "$HOME/.steam/steam/steamapps/common/Mount & Blade II Bannerlord"
+modde deploy --profile my-bannerlord --game bannerlord
 
 # 6. Adopt existing campaign saves into the git-backed vault
 modde save adopt --game bannerlord --profile my-bannerlord

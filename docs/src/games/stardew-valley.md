@@ -32,8 +32,10 @@ The test-coupled status baseline is
 
 modde uses Steam App ID `413150` and library directory name `Stardew Valley` to
 look for `steamapps/common/Stardew Valley` in your Steam libraries. No Heroic
-GOG or Epic IDs are registered, so set the install directory explicitly for
-GOG or another launcher.
+GOG or Epic IDs are registered, so for GOG or another launcher add a
+`[[game_paths]]` entry to `settings.toml` (see
+[Settings file](../configuration/settings-file.md)); Home Manager `gameDir` is
+Wabbajack-only.
 
 Stardew Valley runs natively on Linux. The default Steam Linux build is a native
 Linux binary, so there is **no Proton prefix involved** for the base game, and
