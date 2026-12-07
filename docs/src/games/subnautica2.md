@@ -321,9 +321,9 @@ modde deploy --game subnautica2 --profile modded
 modde play modded --game subnautica2
 ```
 
-If your copy is not a default Steam install, add `--game-dir <path>` to the
-commands that take it (`scan`, `deploy`), pointing at the directory that contains
-`Subnautica2/`.
+If your copy is not a default Steam install, add a `[[game_paths]]` entry to
+`settings.toml` (or pass `--game-dir <path>` to `modde scan`), pointing at the
+directory that contains `Subnautica2/`.
 
 ### Named executables (modding tools)
 

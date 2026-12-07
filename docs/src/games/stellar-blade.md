@@ -43,8 +43,10 @@ modde auto-detects only Steam installs:
   Epic app ID in the registry, so Heroic auto-detection does not apply.
 
 You can always bypass detection by passing `--game-dir <path>` to commands that take
-it (for example `modde scan` and `modde install wabbajack`), or by setting `gameDir`
-in a home-manager profile.
+it (for example `modde scan` and `modde install wabbajack`), or by adding a
+`[[game_paths]]` entry to `settings.toml` (see
+[Settings file](../configuration/settings-file.md)); Home Manager `gameDir` is
+Wabbajack-only.
 
 ### Proton prefix
 
@@ -336,10 +338,6 @@ so `community-dxgi` is the valid value for this game.
     enable = true;
     profiles.stellar-blade-main = {
       game = "stellar-blade";
-
-      # Auto-detected from Steam; set explicitly if your library is non-standard.
-      # gameDir = "/path/to/SteamLibrary/steamapps/common/Stellar Blade";
-
       installMode = "auto";
 
       tools.optiscaler = {

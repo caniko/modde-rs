@@ -265,7 +265,6 @@ programs.modde = {
   profiles.fo76 = {
     game = "fallout76";
     installMode = "auto";
-    gameDir = "/home/me/.local/share/Steam/steamapps/common/Fallout76";
 
     tools = {
       proton.enable = true;

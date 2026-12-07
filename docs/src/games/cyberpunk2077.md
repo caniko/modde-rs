@@ -283,7 +283,6 @@ programs.modde = {
     cyberpunk-mods = {
       game = "cyberpunk2077";
       installMode = "auto";
-      gameDir = "/home/me/.local/share/Steam/steamapps/common/Cyberpunk 2077";
 
       nexusCollection = {
         slug = "my-cyberpunk-collection";

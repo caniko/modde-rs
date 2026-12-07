@@ -62,8 +62,9 @@ If your game doesn't appear:
   library (including extra libraries listed in `libraryfolders.vdf`).
 - For Heroic, check that the game appears in `~/.config/heroic/GamesConfig/`.
 - Use `--game-dir` flags to specify the path manually on commands that accept it
-  (for example `modde scan --game <id> --game-dir <path>`), or set
-  `gameDir` in a Home-Manager profile.
+  (for example `modde scan --game <id> --game-dir <path>`), or add a
+  `[[game_paths]]` entry to `settings.toml` (Home Manager `gameDir` applies
+  only to Wabbajack profiles).
 
 See [Playing a game](playing.md) for how detection feeds into `modde play`, and
 [Deployment & VFS](deployment.md) for what happens once a game is detected.
