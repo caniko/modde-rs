@@ -53,7 +53,7 @@ Every release is built from a GPG-signed Git tag. Release CI verifies the tag
 against `keys/maintainers.gpg` before publishing artifacts.
 
 Download the artifact you want, `SHA256SUMS.txt`, and
-`SHA256SUMS.txt.minisig` from the same Codeberg release. Verify the signed
+`SHA256SUMS.txt.minisig` from the same GitHub release. Verify the signed
 checksum manifest first:
 
 ```sh
@@ -88,7 +88,7 @@ The attestation payload is also published as
 predicate records the source Git commit, `flake.lock` digest, release workflow
 digest, and the `https://attic.candee.baby/canix` substituter trust root used
 for release builds. The `builder.id` in the predicate is the release workflow
-URI (`https://git.tartanoglu.com/caniko/rs-modde/.forgejo/workflows/release.yml@refs/tags/<version>`).
+URI (`https://github.com/caniko/modde-rs/blob/<tag>/.github/workflows/release.yml`).
 
 If you prefer the dedicated SLSA tooling over `cosign`, verify the same
 provenance with `slsa-verifier`:
@@ -104,12 +104,12 @@ slsa-verifier verify-artifact \
 Both `nix shell nixpkgs#cosign` and `nix shell nixpkgs#slsa-verifier` provide
 the verifier binaries without a separate install.
 
-If Forgejo Actions OIDC is accepted by Sigstore, CI uses keyless Fulcio/Rekor
+If GitHub Actions OIDC is accepted by Sigstore, CI uses keyless Fulcio/Rekor
 signing. If that is unavailable, CI falls back to the `COSIGN_PRIVATE_KEY` and
-`COSIGN_PASSWORD` Forgejo secrets; the release audit report records this
+`COSIGN_PASSWORD` GitHub Actions secrets; the release audit report records this
 deviation. Minisign key rotation requires generating a new offline keypair,
-updating `keys/minisign.pub`, replacing the Forgejo `MINISIGN_SECRET_KEY` and
-`MINISIGN_PASSWORD` secrets, and publishing a signed release note that names
+updating `keys/minisign.pub`, replacing the GitHub Actions `MINISIGN_SECRET_KEY`
+and `MINISIGN_PASSWORD` secrets, and publishing a signed release note that names
 both the old and new public keys.
 
 ### The signed Git tag

@@ -88,7 +88,7 @@ or pass `--browser PATH`. Use `--fake-ai` for plumbing tests without model
 credentials, or `--skip-ai` when only deterministic report data and screenshots
 are needed.
 
-The AI rubric runs locally, not as a Forgejo CI gate. Browser-capture failures
+The AI rubric runs locally, not as a GitHub Actions CI gate. Browser-capture failures
 and deterministic diagnostic failures fail the local audit. Model failures are
 recorded in the report and do not fail the audit, so design work can continue
 without model credentials on the runner.

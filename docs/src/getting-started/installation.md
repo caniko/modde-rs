@@ -85,7 +85,7 @@ the signing-key policy and rotation procedure.
 
 Stable release preflight checks the GitHub Actions secrets and variables
 `MODDE_APT_REPO_SSH_KEY`, `MODDE_APT_REPO_GPG_KEY`,
-`MODDE_APT_REPO_GPG_KEY_ID`, `MODDE_APT_REPO_GPG_KEY_FINGERPRINT`, and
+`MODDE_APT_REPO_GPG_KEY_ID`, `MODDE_APT_REPO_GPG_FINGERPRINT`, and
 `MODDE_APT_REPO_GPG_PUBLIC_KEY` before publishing the APT channel.
 
 ### Flatpak

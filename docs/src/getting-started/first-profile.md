@@ -185,9 +185,10 @@ Now build the symlink farm and link it into the game directory:
 modde deploy --profile first-run --game skyrim-se
 ```
 
-Deployment is non-destructive: it never edits your original game files, stages
-everything under `~/.local/share/modde/staging/first-run/`, and keeps the
-previous deployment in `staging.bak/` so you can `modde rollback` at any time.
+Back up existing files in the game directory before your first deploy: deploy
+stages the profile under `<modde_data>/profiles/first-run/staging/` and can
+overwrite colliding paths in the target directory. `modde rollback` swaps back
+only when a previous deployment was separately preserved in `staging.bak/`.
 Check that deployed files match their sources with:
 
 ```bash

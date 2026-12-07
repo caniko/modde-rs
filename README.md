@@ -321,7 +321,7 @@ installation guide marks their channels live.
 
 ## CI
 
-GitHub Actions runs `cargo fmt --check`, `cargo clippy`, coverage tests, Rust
+GitHub Actions runs `cargo fmt --check`, `cargo clippy`, workspace tests, Rust
 release builds, Nix package builds, and `nix flake check` on pushes and pull
 requests. Pushes to `trunk` (and manual dispatch) also build and deploy the
 documentation site and presentation website to GitHub Pages via

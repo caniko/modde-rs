@@ -132,8 +132,9 @@ cargo xtask coverage --lcov
 cargo xtask coverage --ci --fail-under <N>
 ```
 
-GitHub Actions uses `--ci`. `--lcov` writes `target/llvm-cov/lcov.info` for
-coverage badges and uploads.
+Run `cargo xtask coverage --ci` locally for threshold enforcement (GitHub
+Actions runs the workspace test suite rather than a coverage gate). `--lcov`
+writes `target/llvm-cov/lcov.info` for coverage badges and uploads.
 
 #### Fuzzing
 
@@ -178,7 +179,7 @@ Pushing a release tag triggers [`.github/workflows/release.yml`](.github/workflo
 which publishes a stable tag's artifacts to several channels; prereleases
 publish only to the prerelease-safe subset. Credential preflight unconditionally
 requires APT (`MODDE_APT_REPO_SSH_KEY`, `MODDE_APT_REPO_GPG_KEY`,
-`MODDE_APT_REPO_GPG_KEY_ID`, `MODDE_APT_REPO_GPG_KEY_FINGERPRINT`,
+`MODDE_APT_REPO_GPG_KEY_ID`, `MODDE_APT_REPO_GPG_FINGERPRINT`,
 `MODDE_APT_REPO_GPG_PUBLIC_KEY`) and Scoop (`SCOOP_BUCKET_TOKEN`)
 credentials on every stable tag before any publisher probe; other external
 publishers become required when active and may warn and skip only while
@@ -191,7 +192,7 @@ production releases.
 | Nix flake / home-manager | flake outputs | n/a (consumed directly from the repo) | Live |
 | Attic cache | `https://attic.candee.baby/canix` | always | Live |
 | Fedora COPR | SRPM upload | stable + prerelease when active/configured (warns and skips if inactive without credentials); prereleases land in `caniko/modde-rs-testing` | Wired, not publicly discoverable |
-| Debian/Ubuntu APT | `.deb` via Simit's APT publisher to `caniko/apt-modde` | stable only; required in preflight (`MODDE_APT_REPO_SSH_KEY`, `MODDE_APT_REPO_GPG_KEY`, `_ID`, `_FINGERPRINT`, `_PUBLIC_KEY`) | Bootstrapped; deploy key pending |
+| Debian/Ubuntu APT | `.deb` via Simit's APT publisher to `caniko/apt-modde` | stable only; required in preflight (`MODDE_APT_REPO_SSH_KEY`, `MODDE_APT_REPO_GPG_KEY`, `MODDE_APT_REPO_GPG_KEY_ID`, `MODDE_APT_REPO_GPG_FINGERPRINT`, `MODDE_APT_REPO_GPG_PUBLIC_KEY`) | Bootstrapped; deploy key pending |
 | Arch AUR | `modde`, `modde-bin`, `modde-git` PKGBUILDs | stable only; `AUR_SSH_KEY` | Staged, not pushed |
 | Flathub | `com.tartanoglu.modde` manifest PR | stable only; `FLATHUB_TOKEN` | Staged, submission not accepted |
 | Homebrew tap | `caniko/homebrew-modde` formula | stable only; `homebrew_tap_token` | Staged |

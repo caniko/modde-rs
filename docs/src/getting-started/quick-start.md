@@ -290,28 +290,30 @@ modde wabbajack hm-snippet "<url-or-file>" \
   typo'd `--game` is the most common "nothing happens" cause.
 - **The `hash` is the file's Nix hash, not a manifest hash.** Compute it as
   above; a mismatch aborts the fetch by design.
-- **Deploy is reversible and non-destructive.** It does not modify your original
-  game files, and `modde rollback` restores the previous deployment.
+- **Back up existing files before deploying.** `modde deploy` can overwrite
+  colliding files in the target game directory, and `modde rollback` requires a
+  separately preserved `staging.bak/`.
 - **Adopt existing saves before your first switch.** If you already have saves,
   run `modde save adopt --game skyrim-se --profile my-skyrim` so a later profile
   switch does not park them unexpectedly. See [Save management](../guides/saves.md).
 
 ## What deploy does
 
-`modde deploy` builds a **symlink farm** and links it into the game directory
-without touching your original game files. The pipeline has three phases:
+`modde deploy` builds a **symlink farm** and links it into the game directory.
+Back up existing target files before your first deploy, since colliding paths
+can be overwritten. The pipeline has three phases:
 
 1. **Build** — modde resolves the load order and maps each relative file path to
    its winning source. When mods provide the same path, the later mod in load
    order wins. Build also honors file hides and profile-level overrides.
 2. **Materialize** — the farm is written to a staging directory
-   (`~/.local/share/modde/staging/<profile>/`); each file becomes a symlink to
+   (`<modde_data>/profiles/<profile>/staging/`); each file becomes a symlink to
    the winning mod's content.
 3. **Deploy** — the materialized staging tree is symlinked into the game's mod
    directory.
 
-The previous deployment is preserved in `staging.bak/`, so
-`modde rollback --profile my-skyrim` atomically swaps back. Wabbajack profiles
+When a previous deployment has been separately preserved in `staging.bak/`,
+`modde rollback --profile my-skyrim` swaps back to it. Wabbajack profiles
 deploy differently: their pre-built file layouts are hardlinked (or copied)
 straight into the game directory, bypassing the conflict-resolving symlink farm.
 Verify a deployment with `modde verify --profile my-skyrim`. Full detail lives
