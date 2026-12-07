@@ -206,8 +206,10 @@ a channel goes live, update both this table and the user-facing
 - **Prerelease gating.** Tags matching `X.Y.Z-rc.N` / `-beta.N` / `-alpha.N`
   run the full build, sign, smoke, GitHub release, and Attic push, are marked
   `prerelease: true` on GitHub, and skip every stable-only channel
-  (Homebrew, AUR, winget, Scoop, Chocolatey, Flathub, APT). COPR still builds
-  but lands in `caniko/modde-rs-testing`.
+  (Homebrew, AUR, winget, Scoop, Chocolatey, Flathub, APT). For COPR, it submits
+  the SRPM to `caniko/modde-rs-testing` when COPR credentials are available,
+  warns and skips if the channel is inactive without credentials, and fails if
+  the channel is active without credentials.
 - **Windows binaries are repackaged as `.zip`** alongside the `.tar.gz` for
   winget and Scoop, which do not accept `.tar.gz`. The Scoop `hash` matches the
   downloaded `.zip`, not the binaries inside it.

@@ -181,13 +181,12 @@ Both should report `Status : Valid`. On Linux you can verify the same files with
 
 ### Cargo
 
-```bash
-cargo install modde
-```
-
-This builds the `modde` CLI from source. The separate GUI crate isn't published
-to crates.io. You'll need a Rust 2024 edition toolchain and SQLite and OpenSSL
-development headers; `openssl-sys` won't build without OpenSSL. See the
+`modde` is not yet published on crates.io (and the separate GUI crate is not
+published there either). Build from source using the section below or the
+[Build from source](docs/src/getting-started/installation.md#build-from-source)
+instructions in the installation guide. You'll need a Rust 2024 edition
+toolchain and SQLite and OpenSSL development headers; `openssl-sys` won't build
+without OpenSSL. See the
 [installation guide](docs/src/getting-started/installation.md) for per-distro
 package lists.
 
@@ -327,11 +326,11 @@ coverage tests, Rust release builds, Nix package builds, and `nix flake check`
 on every push and pull request. Pushes to `trunk` also build and deploy the
 documentation site and presentation website to Codeberg Pages.
 
-Use `cargo xtask release` for tag releases. Run
-`cargo xtask release X.Y.Z --dry-run` to preview a workspace release, then
-`cargo xtask release X.Y.Z` to publish stable crates.io crates and push the bare
-`X.Y.Z` tag. Release tags build Linux, macOS, and Windows CLI/GUI artifacts.
-Only the installation guide determines which channels are advertised as live.
+Release tags build Linux, macOS, and Windows CLI/GUI artifacts (the tag
+workflow does not publish to crates.io). See [CONTRIBUTING.md](CONTRIBUTING.md)
+for the `cargo xtask release` bump-kind/message workflow and channel readiness
+rules; only the installation guide determines which channels are advertised as
+live.
 
 ## Website and docs
 

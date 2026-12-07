@@ -16,8 +16,9 @@ has been published:
 | **Windows** | Experimental staged outputs | winget, Scoop, Chocolatey, and zip are not generally published yet |
 
 When a binary package is published it includes both `modde` and `modde-ui`;
-`cargo install modde` builds the CLI only. After installing, jump to the
-[Quick start](quick-start.md).
+`modde` is not yet published on crates.io, so Cargo users should use
+[Build from source](#build-from-source) until it is published. After installing,
+jump to the [Quick start](quick-start.md).
 
 ## Linux
 

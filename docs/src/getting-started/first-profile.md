@@ -46,8 +46,7 @@ brew install modde
 # Windows (winget)
 winget install Caniko.Modde
 
-# Any platform with Cargo (builds the CLI from source)
-cargo install modde
+# Any platform with Cargo: not yet published on crates.io; see "Build from source" in Installation
 ```
 
 With Nix, try modde without installing via `nix run github:caniko/modde-rs -- detect`
