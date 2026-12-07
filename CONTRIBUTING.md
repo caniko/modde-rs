@@ -165,7 +165,7 @@ no separate COPR release document.
 - Tags are bare semver with no `v` prefix; [`.github/workflows/release.yml`](.github/workflows/release.yml) triggers on `[0-9]*`.
 - Stable tags must match `X.Y.Z`. Prerelease tags must match `X.Y.Z-rc.N`, `X.Y.Z-beta.N`, or `X.Y.Z-alpha.N`.
 - Every tag must have a matching `## [X.Y.Z] - YYYY-MM-DD` or `## [X.Y.Z-rc.N] - YYYY-MM-DD` heading in `CHANGELOG.md` before CI will build.
-- Prerelease tags run the full build, signing, smoke, GitHub release, Attic push, and COPR upload, marked as prereleases. Stable-only channels are skipped: crates.io, Homebrew, AUR `modde-bin`, winget, Scoop, and Flathub.
+- Prerelease tags run the full build, signing, smoke, GitHub release, Attic push, and COPR upload, marked as prereleases. Stable-only channels are skipped: Homebrew, AUR `modde-bin`, winget, Scoop, Chocolatey, Flathub, and APT (the workflow has no crates.io publish step).
 - COPR prereleases publish to `caniko/modde-rs-testing`; create that COPR project before the first RC tag.
 - Keep the `## [Unreleased]` heading in `CHANGELOG.md` exactly as-is so simit can update it.
 - modde-rs does not run `simit init-ci --check` or `simit init-flake --check`.
@@ -176,35 +176,35 @@ no separate COPR release document.
 
 Pushing a release tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml),
 which publishes a stable tag's artifacts to several channels; prereleases
-publish only to the prerelease-safe subset. Each external
-channel requires its credential and **skips with a warning when the secret is unset**,
-so pull requests and dry-run tags never fail on missing publish credentials.
-Treat that skip as a blocker for the affected channel in production releases.
+publish only to the prerelease-safe subset. Missing credentials for required
+active stable publishers (such as APT or Scoop) fail the job; only inactive
+publishers may warn and skip. Treat any skipped publisher as a blocker for that
+channel in production releases.
 
 | Channel | Artifact / target | Publish gate | State |
 | ------- | ----------------- | ------------ | ----- |
-| GitHub release | tarballs, AppImages, SRPM, SBOMs, signatures | always (stable + prerelease) | Live |
+| GitHub release | tarballs, ZIP, AppImages, SRPM, SBOMs, signatures | always (stable + prerelease) | Live |
 | Nix flake / home-manager | flake outputs | n/a (consumed directly from the repo) | Live |
 | Attic cache | `https://attic.candee.baby/canix` | always | Live |
 | Fedora COPR | SRPM upload | always; prereleases land in `caniko/modde-rs-testing` | Wired, not publicly discoverable |
 | Debian/Ubuntu APT | `.deb` via Simit's APT publisher to `caniko/apt-modde` | stable only; `modde_apt_repo_ssh_key` | Bootstrapped; deploy key pending |
 | Arch AUR | `modde`, `modde-bin`, `modde-git` PKGBUILDs | stable only; `AUR_SSH_KEY` | Staged, not pushed |
 | Flathub | `com.tartanoglu.modde` manifest PR | stable only; `FLATHUB_TOKEN` | Staged, submission not accepted |
-| crates.io | per-crate `cargo publish` | stable only | Stable-only |
-| Homebrew tap | `caniko/homebrew-modde` formula | stable only | Staged |
+| Homebrew tap | `caniko/homebrew-modde` formula | stable only; `homebrew_tap_token` | Staged |
 | winget | `Caniko.Modde` PR to `microsoft/winget-pkgs` | stable only; `WINGET_PAT` | Staged |
 | Scoop | `caniko/scoop-modde` bucket | stable only; `SCOOP_BUCKET_TOKEN` | Wired; first release pending |
+| Chocolatey | `modde` package | stable only; `CHOCOLATEY_API_KEY` | Staged |
 
 Only the Nix flake, home-manager module, and the Attic cache are live for end
 users. APT and Scoop are bootstrapped; each awaits its first successful
-publication to that channel. When a channel goes live, update both this table
-and the user-facing
+publication to that channel; `release.yml` does not publish to crates.io. When
+a channel goes live, update both this table and the user-facing
 [docs/src/getting-started/installation.md](docs/src/getting-started/installation.md).
 
 - **Prerelease gating.** Tags matching `X.Y.Z-rc.N` / `-beta.N` / `-alpha.N`
   run the full build, sign, smoke, GitHub release, and Attic push, are marked
   `prerelease: true` on GitHub, and skip every stable-only channel
-  (crates.io, Homebrew, AUR, winget, Scoop, Flathub, APT). COPR still builds
+  (Homebrew, AUR, winget, Scoop, Chocolatey, Flathub, APT). COPR still builds
   but lands in `caniko/modde-rs-testing`.
 - **Windows binaries are repackaged as `.zip`** alongside the `.tar.gz` for
   winget and Scoop, which do not accept `.tar.gz`. The Scoop `hash` matches the
@@ -219,9 +219,10 @@ and the user-facing
   the `SCOOP_BUCKET_TOKEN` Actions secret to its bucket-publish step, and
   updates `caniko/scoop-modde/bucket/modde.json` from the tagged GitHub
   release ZIP.
-- **macOS/Windows artifacts are experimental.** They build in CI but there is no
-  published GitHub release asset for them yet; do not advertise them as
-  shipped.
+- **macOS/Windows artifacts are experimental.** The release workflow uploads
+  the macOS tarball and Windows ZIP/tarball to the GitHub release when a
+  release succeeds, but treat those platforms as experimental until verified
+  end to end.
 
 ### Website and Codeberg Pages
 
@@ -283,14 +284,13 @@ publish a hotfix. After the release is out, either cherry-pick the fix back to
 ### Release announcements
 
 Stable tags announce after the GitHub release is created. Prerelease tags do
-not announce. Configure these GitHub Actions secrets to enable announcements:
+not announce. Configure these GitHub Actions secrets for announcements:
 
 - `MASTODON_TOKEN` and `MASTODON_BASE_URL`, for example `https://fosstodon.org`
 - `MATRIX_TOKEN`, `MATRIX_HOMESERVER`, and `MATRIX_ROOM`
 
-When any of those secrets are absent, CI logs a skip and keeps the release
-running. The announcement body includes the GitHub release URL and the first
-five lines from the matching `CHANGELOG.md` section.
+Missing Mastodon or Matrix settings fail the announcement step. The
+announcement body contains the release version and GitHub release URL.
 
 ### Yank / withdraw a release
 
@@ -301,10 +301,9 @@ may have downloaded artifacts.
 VERSION=0.2.1
 ```
 
-- crates.io: `cargo yank --version "$VERSION" -p modde`; repeat for every published crate at that version.
-- GitHub release: delete or mark the release draft-only from the GitHub UI, then delete the tag only if the tag itself is invalid: `git push origin ":refs/tags/${VERSION}"`.
+- GitHub release: remove the release with GitHub's **Delete release** action, then delete the tag only if the tag itself is invalid: `git push origin ":refs/tags/${VERSION}"`.
 - Homebrew tap: in `caniko/homebrew-modde`, revert the formula bump commit with `git revert <commit> && git push`.
-- Debian / Ubuntu apt (once the channel is live): publish a corrected stable release to `https://modde.rs/apt/`, or temporarily remove the affected `.deb` entries from the served APT tree and force-push the rebuilt `pages` branch.
+- Debian / Ubuntu apt (once the channel is live): publish a corrected stable release to `https://apt.modde.tartanoglu.com/`, or temporarily remove the affected `.deb` entries from the served APT tree and force-push the rebuilt `pages` branch.
 - AUR: revert the affected package repo commit and push. Use `git push --force-with-lease` only if the bad commit must disappear from the AUR history.
 - winget: comment `Withdrawn: modde ${VERSION}` on the generated PR and close it. If merged, open a removal/revert PR in `microsoft/winget-pkgs`.
 - Scoop: revert the bucket manifest bump in `caniko/scoop-modde` and push.
@@ -330,11 +329,11 @@ Releases have two supply-chain gates:
 - **SBOMs ship with every release.** The release generates both a CycloneDX JSON
   SBOM (`modde-<version>.cdx.json`) and an SPDX 2.3 JSON SBOM
   (`modde-<version>.spdx.json`) from the workspace `Cargo.lock`, uploads both to
-  the GitHub release, lists them in `SHA256SUMS.txt`, and signs/attests them
-  with the same Sigstore step as the binaries. The human-readable
-  `THIRD_PARTY_LICENSES.html` continues to ship alongside them. Consuming and
-  scanning the SBOMs (grype / osv-scanner) is documented in
-  [SECURITY.md](SECURITY.md).
+  the GitHub release, and covers them in the signed `SHA256SUMS.txt` manifest
+  (neither SBOM receives an individual Sigstore signature or attestation).
+  `THIRD_PARTY_LICENSES.html` is generated during the build but not uploaded to
+  the GitHub release. Consuming and scanning the SBOMs (grype / osv-scanner) is
+  documented in [SECURITY.md](SECURITY.md).
 
 ## License
 
