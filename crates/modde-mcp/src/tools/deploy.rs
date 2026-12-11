@@ -164,6 +164,8 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
     let dir = state.data_dir.join("profiles").join(&profile.name);
     let staging = dir.join("staging");
     let backup = dir.join("staging.bak");
+    let alternate_state = dir.join("alternate-targets.json");
+    let previous_alternate = read_alternate_state(&alternate_state)?;
     if let ProfileSource::Wabbajack { manifest_hash } = &profile.source {
         let package_staging = state.data_dir.join("staging").join(&profile.name);
         if matches!(input.action, Action::Verify) {
@@ -236,15 +238,20 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
         if !target.starts_with(&install) {
             paths.extend(managed_links(&target, &staging, &staging)?);
         }
-        for dest in alternate.keys() {
+        for dest in alternate.keys().chain(previous_alternate.iter()) {
             // Alternate-target links point into the store, not staging.
-            if alternate_link(dest, &store).is_ok_and(|link| link.is_some()) {
+            if !paths.contains(dest)
+                && alternate_link(dest, &store).is_ok_and(|link| link.is_some())
+            {
                 paths.push(dest.clone());
             }
         }
         if write {
             for path in &paths {
                 std::fs::remove_file(path)?;
+            }
+            if alternate_state.exists() {
+                std::fs::remove_file(&alternate_state)?;
             }
         }
         return Ok(json!({"dry_run": !write, "links": paths}));
@@ -303,6 +310,7 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
             for dest in alternate.keys() {
                 alternate_link(dest, &store)?;
             }
+            remove_stale_alternate_links(&previous_alternate, &alternate, &store)?;
             // Prepare a new generation before replacing the one live links reference.
             std::fs::create_dir_all(&dir)?;
             let scratch = tempfile::tempdir_in(&dir)?;
@@ -322,6 +330,10 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
             for (dest, source) in &alternate {
                 install_alternate_link(dest, source, &store).await?;
             }
+            modde_core::library::atomic_json(
+                &alternate_state,
+                &alternate.keys().cloned().collect::<Vec<_>>(),
+            )?;
         }
     }
     Ok(
@@ -370,6 +382,31 @@ async fn install_alternate_link(dest: &Path, source: &Path, store: &Path) -> Res
             dest.display()
         );
         std::fs::rename(link, dest)?;
+    }
+    Ok(())
+}
+
+fn read_alternate_state(path: &Path) -> Result<Vec<PathBuf>> {
+    match std::fs::read(path) {
+        Ok(data) => serde_json::from_slice(&data)
+            .with_context(|| format!("invalid alternate-target state {}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Remove owned alternate-target links that the new deployment no longer uses.
+fn remove_stale_alternate_links(
+    previous: &[PathBuf],
+    current: &BTreeMap<PathBuf, PathBuf>,
+    store: &Path,
+) -> Result<()> {
+    for dest in previous {
+        if !current.contains_key(dest)
+            && alternate_link(dest, store).is_ok_and(|link| link.is_some())
+        {
+            std::fs::remove_file(dest)?;
+        }
     }
     Ok(())
 }
@@ -661,5 +698,24 @@ mod tests {
         install_alternate_link(&dest, &old, &store).await.unwrap();
         install_alternate_link(&dest, &new, &store).await.unwrap();
         assert_eq!(std::fs::read_link(&dest).unwrap(), new);
+    }
+
+    #[tokio::test]
+    async fn stale_alternate_links_are_removed_on_redeploy() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = temp.path().join("store");
+        let old = store.join("old/config.ini");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, b"old").unwrap();
+        let stale = temp.path().join("stale/config.ini");
+        let kept = temp.path().join("kept/config.ini");
+        for dest in [&stale, &kept] {
+            std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            modde_core::fs::symlink_async(&old, dest).await.unwrap();
+        }
+        let current = BTreeMap::from([(kept.clone(), old)]);
+        remove_stale_alternate_links(&[stale.clone(), kept.clone()], &current, &store).unwrap();
+        assert!(!stale.exists());
+        assert!(kept.is_symlink());
     }
 }

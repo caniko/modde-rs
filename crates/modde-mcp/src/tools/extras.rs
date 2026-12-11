@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use modde_core::ModId;
 use modde_core::backup::BackupManager;
 use modde_core::db::ExecutableConfigRow;
-use modde_core::save::SaveManager;
+use modde_core::save::{FingerprintCheck, SaveManager};
 use modde_games::tools::{self, AppliedFiles, ToolGameContext};
 use rmcp::{handler::server::wrapper::Parameters, tool, tool_router};
 use schemars::JsonSchema;
@@ -365,16 +365,31 @@ async fn saves(state: &State, input: SavesInput) -> Result<Value> {
         SavesAction::Restore => {
             let revision =
                 SaveManager::resolve_snapshot(scope, &required(input.revision, "revision")?)?;
+            let current_fp = modde_games::save_fingerprint(&profile);
+            let check = SaveManager::check_restore_compatibility(
+                scope,
+                &profile.name,
+                &revision,
+                &current_fp,
+            )?;
+            let compatibility = match &check {
+                FingerprintCheck::Mismatch { removed, added } => {
+                    json!({"compatible": false, "removed": removed, "added": added})
+                }
+                _ => json!({"compatible": check.is_compatible()}),
+            };
             let restored = if write {
                 Some(
                     context
-                        .restore_saves(&state.profiles, &profile.name, &revision, None)
+                        .restore_saves(&state.profiles, &profile.name, &revision, Some(&current_fp))
                         .await?,
                 )
             } else {
                 None
             };
-            Ok(json!({"dry_run": !write, "revision": revision, "restored_files": restored}))
+            Ok(
+                json!({"dry_run": !write, "revision": revision, "compatibility": compatibility, "restored_files": restored}),
+            )
         }
         SavesAction::Branch => {
             let target = required(input.target, "target")?;
