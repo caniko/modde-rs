@@ -532,16 +532,13 @@ async fn diagnostics(state: &State, input: DiagnosticInput) -> Result<Value> {
     let profile = state.profile(input.game_id, input.profile).await?;
     super::deploy::check_mod_ids(&profile)?;
     let store = state.data_dir.join("store");
+    if matches!(input.action, DiagnosticAction::Verify) {
+        let order = modde_core::resolver::resolve(&profile)?.order;
+        return Ok(tokio::task::spawn_blocking(move || verify_store(&store, &order)).await?);
+    }
     let hidden = super::deploy::hidden(state, &profile).await?;
     let classifier = modde_games::resolve_collision_classifier(profile.game_id.as_str());
     let analysis = core::analyze_profile_state(&profile, &store, &hidden, classifier.as_deref())?;
-    if matches!(input.action, DiagnosticAction::Verify) {
-        let mut files = 0_u64;
-        for id in &analysis.resolved_order {
-            files += modde_core::fs::count_files(&store.join(id.as_str()))?;
-        }
-        return Ok(json!({"checked_files": files, "missing_mods": analysis.missing_store_mods}));
-    }
     let active_plugins = super::deploy::plugins(state, &profile).await?;
     let names = active_plugins
         .iter()
@@ -580,4 +577,52 @@ async fn diagnostics(state: &State, input: DiagnosticInput) -> Result<Value> {
         None
     };
     Ok(json!({"profile": profile.name, "diagnostics": issues, "recent_profile_diffs": recent}))
+}
+
+fn verify_store(store: &Path, order: &[ModId]) -> Value {
+    let mut checked_files = 0_u64;
+    let mut missing_mods = Vec::new();
+    let mut file_errors = Vec::new();
+    for id in order {
+        let dir = store.join(id.as_str());
+        match dir.try_exists() {
+            Ok(false) => {
+                missing_mods.push(id);
+                continue;
+            }
+            Err(error) => {
+                file_errors.push(json!({"mod_id": id, "path": ".", "error": error.to_string()}));
+                continue;
+            }
+            Ok(true) => {}
+        }
+        let mut files = match modde_core::fs::walk_files_relative(&dir) {
+            Ok(files) => files,
+            Err(error) => {
+                file_errors.push(json!({"mod_id": id, "path": ".", "error": error.to_string()}));
+                continue;
+            }
+        };
+        files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        for (relative, path) in files {
+            match read_store_file(&path) {
+                Ok(()) => checked_files += 1,
+                Err(error) => file_errors.push(json!({
+                    "mod_id": id, "path": relative, "error": error.to_string()
+                })),
+            }
+        }
+    }
+    json!({"checked_files": checked_files, "missing_mods": missing_mods, "file_errors": file_errors})
+}
+
+fn read_store_file(path: &Path) -> std::io::Result<()> {
+    if !path.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "store entry is not a regular file",
+        ));
+    }
+    std::io::copy(&mut std::fs::File::open(path)?, &mut std::io::sink())?;
+    Ok(())
 }

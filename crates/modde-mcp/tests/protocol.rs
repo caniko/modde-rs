@@ -263,6 +263,51 @@ fn archive(path: &Path, entries: &[(&str, &[u8])]) {
     zip.finish().unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn diagnostics_verify_reports_broken_store_links_and_missing_mods() {
+    let root = tempfile::tempdir().unwrap();
+    let (client, server) = session(AppSettings::default(), root.path()).await;
+    let game_id = "cyberpunk2077";
+    let profile = "verify-files";
+    call(
+        &client,
+        "profile_manage",
+        json!({"action":"create", "game_id":game_id, "profile":profile, "dry_run":false}),
+    )
+    .await;
+    let path = root.path().join("script.zip");
+    archive(&path, &[("r6/scripts/test.reds", b"module Fixture")]);
+    let installed = call(
+        &client,
+        "mod_install",
+        json!({"source":"local", "path":path, "game_id":game_id, "profile":profile, "dry_run":false}),
+    )
+    .await;
+    let id = installed["mod"]["mod_id"].as_str().unwrap();
+    let dir = root.path().join("store").join(id);
+    std::os::unix::fs::symlink("r6/scripts/test.reds", dir.join("readable.reds")).unwrap();
+    std::os::unix::fs::symlink("absent.reds", dir.join("broken.reds")).unwrap();
+
+    let verify = json!({"action":"verify", "game_id":game_id, "profile":profile});
+    let report = call(&client, "diagnostics_run", verify.clone()).await;
+    assert_eq!(report["checked_files"], 2);
+    assert_eq!(report["missing_mods"], json!([]));
+    let [error] = report["file_errors"].as_array().unwrap().as_slice() else {
+        panic!("expected one broken file: {report}");
+    };
+    assert_eq!(error["mod_id"], id);
+    assert_eq!(error["path"], "broken.reds");
+
+    std::fs::rename(dir, root.path().join("offline-artifact")).unwrap();
+    let report = call(&client, "diagnostics_run", verify).await;
+    assert_eq!(report["checked_files"], 0);
+    assert_eq!(report["missing_mods"], json!([id]));
+    assert_eq!(report["file_errors"], json!([]));
+    client.cancel().await.unwrap();
+    server.await.unwrap();
+}
+
 #[cfg(target_os = "linux")]
 async fn production_session(
     root: &Path,
