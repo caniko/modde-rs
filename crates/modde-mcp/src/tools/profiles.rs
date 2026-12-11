@@ -588,7 +588,10 @@ mod tests {
         );
         let id = report["id"].as_i64().unwrap();
         let db = fixture.server.state.db();
-        assert!(db.installed_files_for_profile(id).await.unwrap().is_empty());
+        assert_eq!(
+            db.installed_files_for_profile(id).await.unwrap(),
+            Vec::<(String, StagedFile)>::new()
+        );
         assert_eq!(
             db.load_profile_by_id(id).await.unwrap().mods[0].install_status,
             None

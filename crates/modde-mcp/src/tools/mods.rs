@@ -1039,17 +1039,17 @@ mod tests {
         persist_update(state, &mut selected, 0, &new, &new_plan)
             .await
             .unwrap();
-        assert!(
+        assert_eq!(
             db.installed_files_for_mod(selected_id, &old_id)
                 .await
-                .unwrap()
-                .is_empty()
+                .unwrap(),
+            Vec::<modde_core::installer::StagedFile>::new()
         );
-        assert!(
+        assert_eq!(
             db.list_hidden_files_for_mod(selected_id, &old_id)
                 .await
-                .unwrap()
-                .is_empty()
+                .unwrap(),
+            Vec::<String>::new()
         );
         assert_eq!(
             db.list_hidden_files_for_mod(other_id, &old_id)
