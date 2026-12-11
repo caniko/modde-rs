@@ -16,10 +16,10 @@ use super::fs_ops::{
 };
 use super::process::{run_command_stage, run_synthesis_stage};
 
-pub(super) async fn run_enabled_pipeline(
+pub async fn run_enabled_pipeline(
     pm: &ProfileManager,
     profile: &Profile,
-    game_plugin: &dyn modde_games::GamePlugin,
+    game_plugin: &dyn crate::GamePlugin,
     install_dir: &Path,
     prefix: Option<&Path>,
 ) -> Result<usize> {
@@ -114,7 +114,7 @@ pub(super) async fn restore_patcher_pipeline(
     db: &ModdeDb,
     profile: &Profile,
     stages: &[PatcherStageRow],
-    game_plugin: &dyn modde_games::GamePlugin,
+    game_plugin: &dyn crate::GamePlugin,
     install_dir: &Path,
     prefix: Option<&Path>,
     game_mod_dir: &Path,
@@ -152,7 +152,7 @@ pub(super) async fn restore_patcher_pipeline(
     remove_dir_if_exists(&backup.root)
 }
 
-pub(super) async fn load_stage_manifests(
+pub async fn load_stage_manifests(
     db: &ModdeDb,
     profile_id: i64,
     stages: &[PatcherStageRow],
@@ -170,11 +170,11 @@ pub(super) async fn load_stage_manifests(
     Ok(manifests)
 }
 
-pub(super) async fn reset_managed_outputs(
+pub async fn reset_managed_outputs(
     db: &ModdeDb,
     profile: &Profile,
     stages: &[PatcherStageRow],
-    game_plugin: &dyn modde_games::GamePlugin,
+    game_plugin: &dyn crate::GamePlugin,
     install_dir: &Path,
     prefix: Option<&Path>,
     game_mod_dir: &Path,
@@ -207,10 +207,10 @@ pub(super) async fn reset_managed_outputs(
     Ok(())
 }
 
-pub(super) async fn run_stage(
+pub async fn run_stage(
     db: &ModdeDb,
     profile: &Profile,
-    game_plugin: &dyn modde_games::GamePlugin,
+    game_plugin: &dyn crate::GamePlugin,
     install_dir: &Path,
     prefix: Option<&Path>,
     game_mod_dir: &Path,
@@ -221,9 +221,9 @@ pub(super) async fn run_stage(
     validate_stage_runtime(stage, profile, game_plugin)?;
 
     let before = snapshot_dir(game_mod_dir).await?;
-    let execution = execute_stage(profile, install_dir, game_mod_dir, stage).await?;
+    let execution = execute_stage(db, profile, install_dir, game_mod_dir, stage).await?;
     if execution.skipped {
-        println!("Skipped patcher stage '{}' (cache hit)", stage.name);
+        tracing::info!(stage = %stage.name, "skipped patcher stage (cache hit)");
         return Ok(());
     }
     let after = snapshot_dir(game_mod_dir).await?;
@@ -258,8 +258,8 @@ pub(super) async fn run_stage(
     Ok(())
 }
 
-pub(super) fn validate_synthesis_game(profile: &Profile) -> Result<()> {
-    let game_plugin = modde_games::resolve_game_plugin(profile.game_id.as_str())
+pub fn validate_synthesis_game(profile: &Profile) -> Result<()> {
+    let game_plugin = crate::resolve_game_plugin(profile.game_id.as_str())
         .ok_or_else(|| anyhow::anyhow!("unsupported game: '{}'", profile.game_id))?;
     if !game_plugin.has_plugin_system() {
         anyhow::bail!(
@@ -270,7 +270,7 @@ pub(super) fn validate_synthesis_game(profile: &Profile) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn validate_stage_definition(stage: &PatcherStageRow) -> Result<()> {
+pub fn validate_stage_definition(stage: &PatcherStageRow) -> Result<()> {
     match &stage.settings {
         PatcherStageSettings::SynthesisCli(settings) => {
             validate_file(
@@ -313,10 +313,10 @@ pub(super) fn validate_stage_definition(stage: &PatcherStageRow) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn validate_stage_runtime(
+pub fn validate_stage_runtime(
     stage: &PatcherStageRow,
     profile: &Profile,
-    game_plugin: &dyn modde_games::GamePlugin,
+    game_plugin: &dyn crate::GamePlugin,
 ) -> Result<()> {
     if matches!(stage.settings, PatcherStageSettings::SynthesisCli(_))
         && !game_plugin.has_plugin_system()
@@ -347,6 +347,7 @@ pub(super) fn validate_file(
 }
 
 pub(super) async fn execute_stage(
+    db: &ModdeDb,
     profile: &Profile,
     install_dir: &Path,
     game_mod_dir: &Path,
@@ -359,7 +360,7 @@ pub(super) async fn execute_stage(
         .join(&stage.name);
     fs::create_dir_all(&work_dir)?;
     let load_order_path = work_dir.join("load-order.txt");
-    write_load_order(profile, &load_order_path).await?;
+    write_load_order(db, profile, &load_order_path).await?;
     let load_order = fs::read_to_string(&load_order_path)?;
     let cache_key = patcher_cache_key(stage, &load_order)?;
     let generated = stage_generated_dir(profile, &stage.name);

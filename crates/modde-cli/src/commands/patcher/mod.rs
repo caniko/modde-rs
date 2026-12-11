@@ -1,12 +1,6 @@
 //! Patcher command entrypoint and shared types.
 
-mod fs_ops;
 mod handlers;
-mod pipeline;
-mod process;
-
-#[cfg(test)]
-mod tests;
 
 pub use handlers::{
     handle_add_command, handle_add_synthesis, handle_list, handle_remove, handle_reorder,
@@ -26,14 +20,9 @@ pub(crate) async fn validate_for_deploy(
             .iter()
             .filter(|stage| stage.enabled)
         {
-            pipeline::validate_stage_definition(stage)?;
-            pipeline::validate_stage_runtime(stage, profile, plugin)?;
+            modde_games::patcher::validate_stage_definition(stage)?;
+            modde_games::patcher::validate_stage_runtime(stage, profile, plugin)?;
         }
     }
     Ok(())
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct FileFingerprint {
-    sha256: String,
 }

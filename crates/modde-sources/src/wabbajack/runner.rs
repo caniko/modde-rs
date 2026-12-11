@@ -29,7 +29,7 @@ use crate::wabbajack::staging::StagingStore;
 use crate::wabbajack::update::{candidate_staging_path, profile_package_receipt};
 
 mod deployment;
-pub use deployment::deploy_mo2_to_game_tracked;
+pub use deployment::{DeploymentDrift, deploy_mo2_to_game_tracked, verify_wabbajack_deployment};
 pub(super) use deployment::{deployment_inventory_path, inspect_live_deployment};
 
 /// User-supplied options controlling a single Wabbajack install run.

@@ -44,6 +44,8 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Commands {
+    /// Serve the mod manager over MCP stdio
+    Mcp,
     /// Owned game catalogue and saved per-installation launch settings
     Library {
         #[command(subcommand)]

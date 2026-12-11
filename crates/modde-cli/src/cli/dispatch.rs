@@ -21,6 +21,7 @@ pub(crate) fn run_command(cli: Cli) -> Result<()> {
     }
 
     match cli.command {
+        Commands::Mcp => db_sync!(modde_mcp::serve_stdio()),
         Commands::Dev {
             action: DevAction::Completions { shell },
         } => return commands::completions::handle_completions(&shell),

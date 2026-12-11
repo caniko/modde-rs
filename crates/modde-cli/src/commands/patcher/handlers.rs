@@ -10,10 +10,9 @@ use modde_core::{CommandSettings, PatcherStageRow, PatcherStageSettings, Synthes
 
 use crate::commands::{load_profile_or_default, parse_env};
 
-use super::fs_ops::{require_profile_id, stage_generated_dir};
-use super::pipeline::{
-    load_stage_manifests, run_enabled_pipeline, run_stage, validate_stage_definition,
-    validate_stage_runtime, validate_synthesis_game,
+use modde_games::patcher::{
+    load_stage_manifests, require_profile_id, run_enabled_pipeline, run_stage,
+    stage_generated_dir, validate_stage_definition, validate_stage_runtime, validate_synthesis_game,
 };
 
 pub async fn handle_list(profile_name: Option<String>, game_id: Option<String>) -> Result<()> {

@@ -27,6 +27,7 @@ pub mod library;
 #[cfg(feature = "oblivion-remastered")]
 pub mod oblivion_remastered;
 pub mod optiscaler;
+pub mod patcher;
 pub mod policies;
 pub mod registry;
 mod save_fingerprint;

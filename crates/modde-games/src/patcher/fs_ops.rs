@@ -9,21 +9,19 @@ use anyhow::{Context, Result};
 
 use modde_core::fs::{is_cross_device_error, walk_files_relative};
 use modde_core::hash::sha256_hex;
-use modde_core::profile::{Profile, ProfileManager};
+use modde_core::profile::Profile;
 use modde_core::{ModdeDb, PatcherStageRow, paths};
-
-use crate::commands::load_plugin_order;
 
 use super::FileFingerprint;
 
-pub(super) async fn write_load_order(profile: &Profile, path: &Path) -> Result<()> {
+pub(super) async fn write_load_order(db: &ModdeDb, profile: &Profile, path: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let pm = ProfileManager::open()
-        .await
-        .context("failed to open profile database for patcher load order")?;
-    let plugins = load_plugin_order(&pm, profile).await?;
+    let mut plugins = db.get_plugin_order(require_profile_id(profile)?).await?;
+    if plugins.is_empty() {
+        plugins = crate::read_native_plugin_order(profile.game_id.as_str()).unwrap_or_default();
+    }
     let mut content = String::new();
     for plugin in plugins.iter().filter(|plugin| plugin.enabled) {
         content.push('*');
@@ -104,7 +102,7 @@ pub(super) fn changed_non_owned_paths(
 pub(super) async fn install_managed_output(
     db: &ModdeDb,
     profile: &Profile,
-    game_plugin: &dyn modde_games::GamePlugin,
+    game_plugin: &dyn crate::GamePlugin,
     install_dir: &Path,
     prefix: Option<&Path>,
     game_mod_dir: &Path,
@@ -243,14 +241,14 @@ pub(super) fn move_file(src: &Path, dst: &Path) -> Result<()> {
     }
 }
 
-pub(super) fn stage_generated_dir(profile: &Profile, stage_name: &str) -> PathBuf {
+pub fn stage_generated_dir(profile: &Profile, stage_name: &str) -> PathBuf {
     paths::generated_dir()
         .join(profile.game_id.as_str())
         .join(&profile.name)
         .join(stage_name)
 }
 
-pub(super) fn require_profile_id(profile: &Profile) -> Result<i64> {
+pub fn require_profile_id(profile: &Profile) -> Result<i64> {
     profile
         .id
         .ok_or_else(|| anyhow::anyhow!("profile '{}' is not persisted", profile.name))

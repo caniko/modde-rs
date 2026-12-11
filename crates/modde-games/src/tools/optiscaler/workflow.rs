@@ -1,4 +1,4 @@
-//! Shared OptiScaler discovery, audit and configuration for front ends.
+//! Shared `OptiScaler` discovery, audit and configuration for front ends.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
@@ -12,7 +12,10 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::apply::{apply_payload, preview_apply_for};
-use super::backup::backup_for_executable;
+use super::backup::{
+    backup_for_executable_in, backup_optiscaler_install_in, optiscaler_backup_root,
+    optiscaler_backup_root_in,
+};
 use super::config::flatten_ini_overrides;
 use super::hardware::apply_hardware_defaults_for_arch;
 use super::ini::effective_optiscaler_ini_overrides;
@@ -22,7 +25,7 @@ use super::scan::{file_hash_hex, managed_paths_for_executable_dir, normalize_rel
 use super::wiki::{self, OptiScalerWikiEntry};
 use super::{
     OptiScalerDetectedFile, OptiScalerInstallState, OptiScalerVersionIdentity,
-    backup_optiscaler_install, managed_manifest_json, scan_optiscaler_install_in_dir,
+    managed_manifest_json, scan_optiscaler_install_in_dir,
 };
 use crate::library::{LibraryGame, Store};
 use crate::tools::{AppliedFiles, ToolConfig, ToolGameContext};
@@ -82,6 +85,7 @@ pub enum OptiScalerConfigureAction {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct OptiScalerConfigureOptions {
     pub action: OptiScalerConfigureAction,
     pub dry_run: bool,
@@ -90,6 +94,10 @@ pub struct OptiScalerConfigureOptions {
     pub allow_online: bool,
     pub adopt_unmanaged: bool,
     pub profile_id: Option<String>,
+    /// Alternate data directory for backups.
+    pub backup_data_dir: Option<PathBuf>,
+    /// Restrict batch configuration to paths explicitly provided in settings.
+    pub registered_only: bool,
     /// Tool settings in the same JSON shape as `ToolConfig::settings`.
     /// INI overrides are merged by section/key; other settings replace defaults.
     pub overrides: Map<String, Value>,
@@ -105,6 +113,8 @@ impl Default for OptiScalerConfigureOptions {
             allow_online: false,
             adopt_unmanaged: false,
             profile_id: None,
+            backup_data_dir: None,
+            registered_only: false,
             overrides: Map::new(),
         }
     }
@@ -375,7 +385,7 @@ async fn audit(
         stored
     };
     let dir = target_dir(&root, Some(&context(id)), &stored.config)?;
-    let detected = inspect(id, &root, &dir, &stored)?;
+    let detected = inspect(&optiscaler_backup_root(Some(id)), &root, &dir, &stored)?;
     // Scan reports the evidence; only the persisted manifest tells us whether an
     // old file was removed or whether its contents changed.
     let wiki = wiki::lookup_by_game_id(id);
@@ -432,10 +442,15 @@ async fn audit(
     })
 }
 
-fn inspect(id: &str, root: &Path, dir: &Path, stored: &Stored) -> Result<OptiScalerInstallState> {
+fn inspect(
+    backup_root: &Path,
+    root: &Path,
+    dir: &Path,
+    stored: &Stored,
+) -> Result<OptiScalerInstallState> {
     let paths = managed_paths_for_executable_dir(root, dir, &stored.managed_paths());
     let mut detected = scan_optiscaler_install_in_dir(dir, &paths)?;
-    detected.latest_backup = backup_for_executable(id, dir);
+    detected.latest_backup = backup_for_executable_in(backup_root, dir);
     Ok(detected)
 }
 
@@ -674,7 +689,11 @@ async fn configure(
         stored.config.clone()
     };
     let executable = target_dir(&root, Some(&context), &config)?;
-    let existing = inspect(id, &root, &executable, &stored)?;
+    let backup_root = options.backup_data_dir.as_deref().map_or_else(
+        || optiscaler_backup_root(Some(id)),
+        |data_dir| optiscaler_backup_root_in(data_dir, Some(id)),
+    );
+    let existing = inspect(&backup_root, &root, &executable, &stored)?;
     let mut report = OptiScalerConfigureReport {
         game_id: id.into(),
         install_dir: root,
@@ -846,7 +865,7 @@ async fn configure(
     ensure!(report.blockers.is_empty(), "{}", report.blockers.join("\n"));
 
     let snapshot = backup_snapshot(&report, existing, &owned)?;
-    report.backup_dir = backup_optiscaler_install(Some(id), &snapshot)?;
+    report.backup_dir = backup_optiscaler_install_in(&backup_root, &snapshot)?;
     if let Some(backup) = &report.backup_dir {
         std::fs::write(
             backup.join(BACKUP_CONFIG),
@@ -1079,7 +1098,20 @@ pub async fn configure_all_optiscaler(
     settings: &AppSettings,
     options: &OptiScalerConfigureOptions,
 ) -> Result<OptiScalerBatchConfigureReport> {
-    let (installs, discovery_notices) = discover(settings)?;
+    let (installs, discovery_notices) = if options.registered_only {
+        let installs = settings
+            .game_paths
+            .iter()
+            .map(|install| {
+                let root =
+                    std::fs::canonicalize(&install.path).unwrap_or_else(|_| install.path.clone());
+                (root, game_id(install.game_id.as_str()).to_owned())
+            })
+            .collect();
+        (installs, Vec::new())
+    } else {
+        discover(settings)?
+    };
     let mut counts = BTreeMap::new();
     for id in installs.values() {
         *counts.entry(id.as_str()).or_insert(0_u32) += 1;

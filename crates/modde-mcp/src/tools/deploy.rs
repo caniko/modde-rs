@@ -1,0 +1,595 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, ensure};
+use modde_core::installer::InstallMethod;
+use modde_core::{
+    Profile, ProfileSource, diagnostics, hot_deploy, resolver, stock::StockGameManager,
+    vfs::SymlinkFarm,
+};
+use rmcp::{handler::server::wrapper::Parameters, tool, tool_router};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::{ModdeMcpServer, State, ToolResult, dry_run_default, respond};
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Action {
+    Preview,
+    Deploy,
+    HotDeploy,
+    Rollback,
+    Purge,
+    Verify,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct DeployInput {
+    action: Action,
+    game_id: Option<String>,
+    profile: Option<String>,
+    game_dir: Option<PathBuf>,
+    prefix: Option<PathBuf>,
+    #[serde(default = "dry_run_default")]
+    dry_run: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum StockAction {
+    Status,
+    Snapshot,
+    Verify,
+    Restore,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct StockInput {
+    action: StockAction,
+    game_id: Option<String>,
+    game_dir: Option<PathBuf>,
+    #[serde(default = "dry_run_default")]
+    dry_run: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum ConflictAction {
+    Scan,
+    Collisions,
+    Plugins,
+    LootSort,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ConflictInput {
+    action: ConflictAction,
+    game_id: Option<String>,
+    profile: Option<String>,
+    game_dir: Option<PathBuf>,
+    masterlist: Option<PathBuf>,
+    #[serde(default = "dry_run_default")]
+    dry_run: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum PatcherAction {
+    List,
+    Status,
+    Run,
+    Restore,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PatcherInput {
+    action: PatcherAction,
+    game_id: Option<String>,
+    profile: Option<String>,
+    game_dir: Option<PathBuf>,
+    prefix: Option<PathBuf>,
+    #[serde(default = "dry_run_default")]
+    dry_run: bool,
+}
+
+#[tool_router(router = deploy_router, vis = "pub(crate)")]
+impl ModdeMcpServer {
+    #[tool(
+        description = "Preview, deploy, hot-deploy, roll back, purge or verify profile files. Writes default to dry-run."
+    )]
+    async fn deploy_manage(&self, Parameters(input): Parameters<DeployInput>) -> ToolResult {
+        respond(deploy(&self.state, input).await)
+    }
+
+    #[tool(
+        description = "Check, snapshot, verify or restore stock game files. Restore does not remove extra files."
+    )]
+    async fn stock_manage(&self, Parameters(input): Parameters<StockInput>) -> ToolResult {
+        respond(stock(&self.state, input).await)
+    }
+
+    #[tool(
+        description = "Scan installed mods, analyze collisions, inspect plugins or apply cached LOOT masterlist rules."
+    )]
+    async fn conflicts_analyze(&self, Parameters(input): Parameters<ConflictInput>) -> ToolResult {
+        respond(conflicts(&self.state, input).await)
+    }
+
+    #[tool(
+        description = "List configured patcher stages, inspect tracked outputs, run the enabled pipeline, or restore generated outputs."
+    )]
+    async fn patcher_manage(&self, Parameters(input): Parameters<PatcherInput>) -> ToolResult {
+        respond(patcher(&self.state, input).await)
+    }
+}
+
+pub(super) async fn hidden(state: &State, profile: &Profile) -> Result<HashSet<(String, String)>> {
+    Ok(state
+        .db()
+        .list_hidden_files(profile.id.context("missing profile ID")?)
+        .await?
+        .into_iter()
+        .map(|f| (f.mod_id, f.rel_path))
+        .collect())
+}
+
+pub(super) fn check_mod_ids(profile: &Profile) -> Result<()> {
+    ensure!(
+        profile
+            .mods
+            .iter()
+            .all(|m| modde_core::fs::safe_file_name(&m.mod_id) == Some(m.mod_id.as_str())),
+        "unsafe mod ID in profile"
+    );
+    Ok(())
+}
+
+async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
+    let write = !input.dry_run && !matches!(input.action, Action::Verify | Action::Preview);
+    let _guard = state.mutation(write).await?;
+    let profile = state.profile(input.game_id, input.profile).await?;
+    modde_core::profile::validate_profile_name(&profile.name)?;
+    check_mod_ids(&profile)?;
+    let plugin =
+        modde_games::resolve_game_plugin(profile.game_id.as_str()).context("unsupported game")?;
+    let install = state.game_dir(&profile.game_id, input.game_dir).await?;
+    let prefix = input.prefix.as_deref();
+    let target = plugin.mod_root_at(&install, prefix)?;
+    let dir = state.data_dir.join("profiles").join(&profile.name);
+    let staging = dir.join("staging");
+    let backup = dir.join("staging.bak");
+    if matches!(profile.source, ProfileSource::Wabbajack { .. }) {
+        let package_staging = state.data_dir.join("staging").join(&profile.name);
+        if matches!(input.action, Action::Verify) {
+            let drift = modde_sources::wabbajack::runner::verify_wabbajack_deployment(
+                &state.data_dir.join("staging"),
+                &install,
+            )
+            .await?;
+            return Ok(json!({"profile": profile.name, "deployment": drift}));
+        }
+        ensure!(
+            matches!(input.action, Action::Deploy | Action::Preview),
+            "use Wabbajack install/update to change tracked Wabbajack deployments"
+        );
+        if write {
+            modde_sources::wabbajack::runner::deploy_mo2_to_game(&package_staging, &install, false)
+                .await?;
+        }
+        return Ok(
+            json!({"dry_run": !write, "profile": profile.name, "staging": package_staging, "destination": install}),
+        );
+    }
+    let old = read_farm(&staging)?;
+    if matches!(input.action, Action::Purge) {
+        let paths = managed_links(&install, &staging, &staging)?;
+        let paths = if target.starts_with(&install) {
+            paths
+        } else {
+            let mut paths = paths;
+            paths.extend(managed_links(&target, &staging, &staging)?);
+            paths
+        };
+        if write {
+            for path in &paths {
+                std::fs::remove_file(path)?;
+            }
+        }
+        return Ok(json!({"dry_run": !write, "links": paths}));
+    }
+    if matches!(input.action, Action::Rollback) {
+        ensure!(backup.is_dir(), "no previous staging generation");
+        if write {
+            state.production_paths()?;
+            modde_core::vfs::rollback(&profile.name).await?;
+            plugin.deploy_to_install_at(&staging, &install, prefix)?;
+        }
+        return Ok(json!({"dry_run": !write, "staging": staging, "backup": backup}));
+    }
+    let store = state.data_dir.join("store");
+    let order = resolver::resolve(&profile)?;
+    let mut files = HashMap::new();
+    let mut missing = Vec::new();
+    let mut alternate = BTreeMap::new();
+    let hidden = hidden(state, &profile).await?;
+    for id in &order.order {
+        let dir = store.join(id.as_str());
+        if dir.is_dir() {
+            let contents = modde_core::fs::walk_files_relative(&dir)?;
+            let entry = profile
+                .mods
+                .iter()
+                .find(|m| m.mod_id == id.as_str())
+                .context("resolved mod does not belong to profile")?;
+            if let Some(InstallMethod::UserConfigOverlay { target_id }) = &entry.install_method {
+                let root = plugin
+                    .resolve_deploy_target_at(target_id, &install, prefix)
+                    .with_context(|| format!("cannot resolve deploy target {target_id}"))?;
+                for (relative, source) in contents {
+                    if !hidden.contains(&(id.to_string(), relative.clone())) {
+                        let dest = modde_core::fs::case_match_path(&root, Path::new(&relative))?;
+                        alternate.insert(dest, source);
+                    }
+                }
+            } else {
+                files.insert(id.clone(), contents);
+            }
+        } else {
+            missing.push(id);
+        }
+    }
+    let overrides = modde_core::fs::walk_files_relative(&profile.overrides)?;
+    let farm = SymlinkFarm::build(
+        &profile.name,
+        &order,
+        &files,
+        Some(&overrides),
+        Some(&hidden),
+    )?;
+    let farm = SymlinkFarm::from_links(staging.clone(), farm.links);
+    let patch = hot_deploy::plan_patch(&old, &farm.links);
+    if matches!(input.action, Action::Verify) {
+        let unreadable = farm
+            .links
+            .iter()
+            .filter(|(_, file)| !file.is_file())
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>();
+        return Ok(
+            json!({"profile": profile.name, "missing_mods": missing, "unreadable_files": unreadable,
+            "staging_matches": patch.is_empty(),
+            "alternate_targets_match": alternate.iter().all(|(dest, source)| std::fs::read_link(dest).is_ok_and(|link| link == *source)),
+            "file_count": farm.links.len() + alternate.len()}),
+        );
+    }
+    if matches!(input.action, Action::HotDeploy) {
+        ensure!(
+            alternate.is_empty(),
+            "alternate-root mods require a normal deploy"
+        );
+        ensure!(
+            staging.is_dir(),
+            "hot deploy requires an existing staging generation"
+        );
+        ensure!(
+            plugin.hot_deploy_capability().is_supported(),
+            "game does not support hot deploy"
+        );
+        let classifier = modde_games::resolve_collision_classifier(profile.game_id.as_str())
+            .context("game has no collision classifier")?;
+        hot_deploy::ensure_cosmetic_patch(&patch, classifier.as_ref())?;
+    }
+    let changes = patch
+        .changes
+        .iter()
+        .map(|c| json!({"path": c.rel_path, "before": c.before, "after": c.after}))
+        .collect::<Vec<_>>();
+    if write {
+        ensure!(missing.is_empty(), "missing mod artifacts: {missing:?}");
+        if matches!(input.action, Action::HotDeploy) {
+            plugin.apply_hot_deploy_patch(&patch, &staging, &install)?;
+        } else {
+            // Prepare a new generation before replacing the one live links reference.
+            std::fs::create_dir_all(&dir)?;
+            let scratch = tempfile::tempdir_in(&dir)?;
+            let generation = scratch.path().join("staging");
+            let farm = SymlinkFarm::from_links(generation.clone(), farm.links)
+                .materialize()
+                .await?;
+            if backup.exists() {
+                std::fs::remove_dir_all(&backup)?;
+            }
+            if staging.exists() {
+                std::fs::rename(&staging, &backup)?;
+            }
+            std::fs::rename(&farm.staging_dir, &staging)?;
+            plugin.deploy_to_install_at(&staging, &install, prefix)?;
+            plugin.post_deploy_at(&install, prefix)?;
+            for (dest, source) in &alternate {
+                std::fs::create_dir_all(dest.parent().context("missing alternate target parent")?)?;
+                match std::fs::symlink_metadata(dest) {
+                    Ok(_) => std::fs::remove_file(dest)?,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+                modde_core::fs::symlink_async(source, dest).await?;
+            }
+        }
+    }
+    Ok(
+        json!({"dry_run": !write, "profile": profile.name, "target": target, "staging": staging,
+        "changes": changes, "alternate_targets": alternate, "missing_mods": missing}),
+    )
+}
+
+fn managed_links(root: &Path, staging: &Path, expected: &Path) -> Result<Vec<PathBuf>> {
+    fn recurse(
+        root: &Path,
+        staging: &Path,
+        expected: &Path,
+        found: &mut Vec<PathBuf>,
+    ) -> Result<()> {
+        if !root.is_dir() || root == staging {
+            return Ok(());
+        }
+        for entry in std::fs::read_dir(root)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_symlink() {
+                if std::fs::read_link(entry.path())?.starts_with(expected) {
+                    found.push(entry.path());
+                }
+            } else if kind.is_dir() {
+                recurse(&entry.path(), staging, expected, found)?;
+            }
+        }
+        Ok(())
+    }
+    let mut found = Vec::new();
+    recurse(root, staging, expected, &mut found)?;
+    Ok(found)
+}
+
+fn read_farm(staging: &Path) -> Result<HashMap<String, PathBuf>> {
+    modde_core::fs::walk_files_relative(staging)?
+        .into_iter()
+        .map(|(relative, path)| Ok((relative, std::fs::read_link(path)?)))
+        .collect()
+}
+
+async fn stock(state: &State, input: StockInput) -> Result<Value> {
+    let game = state.game_id(input.game_id).await?;
+    let root = state.data_dir.join("stock");
+    let manager = StockGameManager::with_db(root.clone(), state.db().clone());
+    let _guard = state
+        .mutation(
+            !input.dry_run && matches!(input.action, StockAction::Snapshot | StockAction::Restore),
+        )
+        .await?;
+    match input.action {
+        StockAction::Status => {
+            let meta = state.db().get_snapshot(&game).await?;
+            Ok(
+                json!({"game_id": game, "snapshot": meta.map(|s| json!({"path": s.snapshot_path, "tree_hash": s.tree_hash, "file_count": s.file_count, "created_at": s.created_at}))}),
+            )
+        }
+        StockAction::Verify => Ok(json!({"game_id": game, "valid": manager.verify(&game).await?})),
+        StockAction::Snapshot | StockAction::Restore => {
+            let install = state.game_dir(&game, input.game_dir).await?;
+            let path = root.join(game.as_str());
+            ensure!(
+                !path.starts_with(&install) && !install.starts_with(&path),
+                "snapshot and live destination overlap"
+            );
+            if matches!(input.action, StockAction::Snapshot) {
+                ensure!(!path.exists(), "stock snapshot already exists");
+                let hash = if input.dry_run {
+                    None
+                } else {
+                    Some(manager.snapshot(&game, &install).await?.hash)
+                };
+                return Ok(
+                    json!({"dry_run": input.dry_run, "install": install, "snapshot": path, "hash": hash}),
+                );
+            }
+            ensure!(
+                manager.verify(&game).await?,
+                "snapshot failed integrity verification"
+            );
+            let files = modde_core::fs::walk_files_relative(&path)?;
+            let mut restored = 0;
+            for (relative, source) in files {
+                if relative == ".modde-tree-hash.toml" {
+                    continue;
+                }
+                let dest = install.join(&relative);
+                let parent = dest.parent().context("missing destination directory")?;
+                ensure!(
+                    modde_core::library::normalized_path(parent).starts_with(&install),
+                    "snapshot destination leaves game directory"
+                );
+                if !input.dry_run {
+                    std::fs::create_dir_all(parent)?;
+                    let tmp = tempfile::NamedTempFile::new_in(parent)?;
+                    std::fs::copy(source, tmp.path())?;
+                    tmp.persist(dest)?;
+                }
+                restored += 1;
+            }
+            Ok(json!({"dry_run": input.dry_run, "destination": install, "files": restored}))
+        }
+    }
+}
+
+async fn conflicts(state: &State, input: ConflictInput) -> Result<Value> {
+    let _guard = state
+        .mutation(!input.dry_run && matches!(input.action, ConflictAction::LootSort))
+        .await?;
+    let profile = state.profile(input.game_id, input.profile).await?;
+    let id = profile.id.context("missing profile ID")?;
+    check_mod_ids(&profile)?;
+    match input.action {
+        ConflictAction::Scan | ConflictAction::Collisions => {
+            let classifier = modde_games::resolve_collision_classifier(profile.game_id.as_str());
+            let analysis = diagnostics::analyze_profile_state(
+                &profile,
+                &state.data_dir.join("store"),
+                &hidden(state, &profile).await?,
+                classifier.as_deref(),
+            )?;
+            let conflicts = analysis
+                .conflict_map
+                .conflicts()
+                .into_iter()
+                .map(|(path, providers)| json!({"path": path, "providers": providers}))
+                .collect::<Vec<_>>();
+            let collisions = analysis.collision_report.map(|r| json!({"total": r.total_collisions, "pairs": r.pairs.iter().map(|p| json!({
+                "winner": p.winner, "loser": p.loser, "severity": p.max_severity.to_string(), "files": p.files.iter().map(|f| json!({"path": f.file_path, "severity": f.severity.to_string(), "hidden": f.is_loser_hidden})).collect::<Vec<_>>()
+            })).collect::<Vec<_>>(), "redundant_files": r.redundant_files}));
+            Ok(
+                json!({"resolved_order": analysis.resolved_order, "conflicts": conflicts, "missing_mods": analysis.missing_store_mods, "collisions": collisions}),
+            )
+        }
+        ConflictAction::Plugins => {
+            let plugins = plugins(state, &profile).await?;
+            let install = input.game_dir;
+            Ok(
+                json!({"game_dir": install, "plugins": plugins.iter().map(|p| json!({"name": p.plugin_name, "order": p.sort_index, "enabled": p.enabled})).collect::<Vec<_>>()}),
+            )
+        }
+        ConflictAction::LootSort => {
+            loot_sort(state, &profile, id, input.masterlist, input.dry_run).await
+        }
+    }
+}
+
+pub(super) async fn plugins(
+    state: &State,
+    profile: &Profile,
+) -> Result<Vec<modde_core::PluginEntry>> {
+    let mut order = state
+        .db()
+        .get_plugin_order(profile.id.context("missing profile ID")?)
+        .await?;
+    if order.is_empty()
+        && !state.isolated
+        && modde_games::resolve_game_plugin(profile.game_id.as_str())
+            .is_some_and(modde_games::GamePlugin::has_plugin_system)
+    {
+        order = modde_games::read_native_plugin_order(profile.game_id.as_str())?;
+    }
+    Ok(order)
+}
+
+#[cfg(feature = "bethesda")]
+async fn loot_sort(
+    state: &State,
+    profile: &Profile,
+    id: i64,
+    masterlist: Option<PathBuf>,
+    dry_run: bool,
+) -> Result<Value> {
+    use modde_games::bethesda::loot::{LootMasterlist, masterlist_cache_path};
+    let path = masterlist.unwrap_or_else(|| masterlist_cache_path(profile.game_id.as_str()));
+    let masterlist = LootMasterlist::from_file(&path)?;
+    let order = plugins(state, profile).await?;
+    let names = order
+        .iter()
+        .filter(|p| p.enabled)
+        .map(|p| p.plugin_name.as_str())
+        .collect::<Vec<_>>();
+    let rules = masterlist.rules_for_plugins(&names);
+    let mut candidate = profile.clone();
+    candidate.mods = order
+        .iter()
+        .map(|p| modde_core::EnabledMod {
+            mod_id: p.plugin_name.to_ascii_lowercase(),
+            enabled: p.enabled,
+            ..Default::default()
+        })
+        .collect();
+    candidate.load_order_rules = rules.iter().cloned().collect();
+    let resolved = resolver::resolve(&candidate)?;
+    let mut sorted = order;
+    sorted.sort_by_key(|p| {
+        resolved
+            .order
+            .iter()
+            .position(|id| id.as_str().eq_ignore_ascii_case(&p.plugin_name))
+            .unwrap_or(usize::MAX)
+    });
+    for (i, p) in sorted.iter_mut().enumerate() {
+        p.sort_index = i64::try_from(i)?;
+    }
+    if !dry_run {
+        ensure!(profile.load_order_lock.is_none(), "profile order is locked");
+        state.db().set_plugin_order(id, &sorted).await?;
+        if !state.isolated {
+            modde_games::write_native_plugin_order(profile.game_id.as_str(), &sorted)?;
+        }
+    }
+    Ok(
+        json!({"dry_run": dry_run, "rules": rules, "plugins": sorted.iter().map(|p| &p.plugin_name).collect::<Vec<_>>()}),
+    )
+}
+
+#[cfg(not(feature = "bethesda"))]
+async fn loot_sort(_: &State, _: &Profile, _: i64, _: Option<PathBuf>, _: bool) -> Result<Value> {
+    anyhow::bail!("LOOT requires modde's bethesda feature")
+}
+
+async fn patcher(state: &State, input: PatcherInput) -> Result<Value> {
+    let write =
+        !input.dry_run && matches!(input.action, PatcherAction::Run | PatcherAction::Restore);
+    let _guard = state.mutation(write).await?;
+    let profile = state.profile(input.game_id, input.profile).await?;
+    let id = profile.id.context("missing profile ID")?;
+    let stages = state.db().list_patcher_stages(id).await?;
+    let outputs = state.db().list_all_patcher_stage_outputs(id).await?;
+    let rows = stages.iter().map(|s| json!({"name": s.name, "enabled": s.enabled, "kind": s.stage_kind.as_str(), "output_mod": s.output_mod, "last_cache_key": s.last_cache_key})).collect::<Vec<_>>();
+    let files = outputs
+        .iter()
+        .map(|o| json!({"stage": o.stage_name, "path": o.rel_path}))
+        .collect::<Vec<_>>();
+    if !write {
+        return Ok(
+            json!({"profile": profile.name, "dry_run": true, "stages": rows, "outputs": files}),
+        );
+    }
+    state.production_paths()?;
+    let plugin =
+        modde_games::resolve_game_plugin(profile.game_id.as_str()).context("unsupported game")?;
+    let install = state.game_dir(&profile.game_id, input.game_dir).await?;
+    let prefix = input.prefix.as_deref();
+    if matches!(input.action, PatcherAction::Run) {
+        let count = modde_games::patcher::run_enabled_pipeline(
+            &state.profiles,
+            &profile,
+            plugin,
+            &install,
+            prefix,
+        )
+        .await?;
+        Ok(json!({"ran": count, "profile": profile.name}))
+    } else {
+        let root = plugin.mod_root_at(&install, prefix)?;
+        let enabled = stages.into_iter().filter(|s| s.enabled).collect::<Vec<_>>();
+        modde_games::patcher::reset_managed_outputs(
+            state.db(),
+            &profile,
+            &enabled,
+            plugin,
+            &install,
+            prefix,
+            &root,
+        )
+        .await?;
+        Ok(json!({"restored": files, "profile": profile.name}))
+    }
+}

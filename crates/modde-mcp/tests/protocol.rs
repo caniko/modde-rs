@@ -1,0 +1,288 @@
+use std::io::Write as _;
+use std::path::Path;
+
+use modde_core::{GameId, settings::AppSettings};
+use modde_mcp::ModdeMcpServer;
+use rmcp::{RoleClient, ServiceExt, model::CallToolRequestParams, service::RunningService};
+use serde_json::{Value, json};
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn standalone_stdio_starts_with_a_json_rpc_response() {
+    use std::{process::Stdio, time::Duration};
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+    let root = tempfile::tempdir().unwrap();
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_modde-mcp"))
+        .env("XDG_DATA_HOME", root.path())
+        .env("XDG_CONFIG_HOME", root.path())
+        .env("MODDE_DATABASE_BACKEND", "sqlite")
+        .env_remove("MODDE_DATABASE_URL")
+        .env("RUST_LOG", "rmcp=debug,modde_mcp=debug")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    input
+        .write_all(
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"fixture\",\"version\":\"1\"}}}\n",
+        )
+        .await
+        .unwrap();
+    let mut line = String::new();
+    tokio::time::timeout(Duration::from_secs(5), output.read_line(&mut line))
+        .await
+        .unwrap()
+        .unwrap();
+    let reply: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("stdout: {line}"));
+    assert_eq!(reply["id"], 1);
+    assert_eq!(reply["result"]["serverInfo"]["name"], "modde-mcp");
+    child.kill().await.unwrap();
+}
+
+const TOOLS: &[&str] = &[
+    "backups_manage",
+    "config_manage",
+    "conflicts_analyze",
+    "deploy_manage",
+    "detect_games",
+    "diagnostics_run",
+    "fomod_inspect",
+    "game_manage",
+    "games_list",
+    "library_manage",
+    "lockfile_manage",
+    "mod_install",
+    "mod_manage",
+    "mod_updates",
+    "modde_status",
+    "mods_list",
+    "nexus_browse",
+    "nexus_collection",
+    "optiscaler_audit",
+    "optiscaler_catalog",
+    "optiscaler_configure",
+    "patcher_manage",
+    "profile_manage",
+    "saves_manage",
+    "stock_manage",
+    "tools_and_exec",
+    "wabbajack_catalog",
+    "wabbajack_import_archive",
+    "wabbajack_install_or_update",
+    "wabbajack_readiness",
+];
+
+type Client = RunningService<RoleClient, ()>;
+
+async fn session(settings: AppSettings, dir: &Path) -> (Client, tokio::task::JoinHandle<()>) {
+    let server = ModdeMcpServer::with_settings(settings, dir.join("db.sqlite"))
+        .await
+        .unwrap();
+    let (a, b) = tokio::io::duplex(64 * 1024);
+    let server = tokio::spawn(async move {
+        server.serve(a).await.unwrap().waiting().await.unwrap();
+    });
+    (().serve(b).await.unwrap(), server)
+}
+
+async fn call(client: &Client, name: &'static str, input: Value) -> Value {
+    let result = client
+        .call_tool(
+            CallToolRequestParams::new(name).with_arguments(input.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    assert_ne!(result.is_error, Some(true), "{name}: {result:?}");
+    result
+        .structured_content
+        .unwrap_or_else(|| panic!("{name} returned no structured content"))["data"]
+        .clone()
+}
+
+#[tokio::test]
+async fn initialize_lists_all_tools_and_profiles_persist() {
+    let root = tempfile::tempdir().unwrap();
+    let game = root.path().join("game");
+    std::fs::create_dir(&game).unwrap();
+    let mut settings = AppSettings::default();
+    settings.set_game_path(&GameId::from("cyberpunk2077"), game);
+    let (client, server) = session(settings, root.path()).await;
+    let info = client.peer_info().unwrap();
+    assert_eq!(info.server_info.as_ref().unwrap().name, "modde-mcp");
+    let mut tools = client.list_all_tools().await.unwrap();
+    tools.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(
+        tools.iter().map(|t| t.name.as_ref()).collect::<Vec<_>>(),
+        TOOLS
+    );
+    for t in tools {
+        assert_eq!(t.input_schema["type"], "object", "{}", t.name);
+        assert_eq!(
+            t.output_schema.as_ref().unwrap()["type"],
+            "object",
+            "{}",
+            t.name
+        );
+    }
+    let status = call(&client, "modde_status", json!({})).await;
+    assert_eq!(status["database"]["backend"], "sqlite");
+    assert_eq!(
+        status["database"]["path"],
+        json!(root.path().join("db.sqlite"))
+    );
+    assert_eq!(status["nexus_auth"]["configured"], false);
+    let games = call(&client, "games_list", json!({})).await;
+    for id in [
+        "death-stranding-dc",
+        "cyberpunk2077",
+        "stellar-blade",
+        "witcher3",
+    ] {
+        assert!(
+            games["games"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|g| g["game_id"] == id),
+            "{id}"
+        );
+    }
+    let profile = json!({"action":"create", "game_id":"cyberpunk2077", "profile":"fixture"});
+    assert_eq!(
+        call(&client, "profile_manage", profile.clone()).await["dry_run"],
+        true
+    );
+    assert_eq!(
+        call(&client, "profile_manage", json!({"action":"list"})).await["profiles"],
+        json!([])
+    );
+    let mut apply = profile;
+    apply["dry_run"] = json!(false);
+    let created = call(&client, "profile_manage", apply).await;
+    assert_eq!(
+        call(&client, "profile_manage", json!({"action":"list"})).await["profiles"][0]["id"],
+        created["id"]
+    );
+    for action in ["select", "lock", "unlock"] {
+        call(
+            &client,
+            "profile_manage",
+            json!({"action":action, "profile":"fixture", "dry_run":false}),
+        )
+        .await;
+        let current = call(&client, "profile_manage", json!({"action":"get"})).await;
+        assert_eq!(current["profile"]["name"], "fixture");
+        assert_eq!(
+            !current["profile"]["load_order_lock"].is_null(),
+            action == "lock"
+        );
+    }
+    assert_eq!(
+        call(&client, "modde_status", json!({})).await["active_profile"]["name"],
+        "fixture"
+    );
+    client.cancel().await.unwrap();
+    server.await.unwrap();
+}
+
+fn archive(path: &Path, entries: &[(&str, &[u8])]) {
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    for (name, data) in entries {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(data).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+#[tokio::test]
+async fn optiscaler_audit_and_configure_and_wabbajack_readiness() {
+    let root = tempfile::tempdir().unwrap();
+    let game = root.path().join("control");
+    let src = root.path().join("cached-release");
+    let archive_path = root.path().join("OptiScaler.zip");
+    std::fs::create_dir(&game).unwrap();
+    archive(
+        &archive_path,
+        &[
+            ("OptiScaler.dll", b"fixture OptiScaler"),
+            ("OptiScaler.ini", b"[Plugins]\nLoadAsiPlugins=auto\n"),
+        ],
+    );
+    modde_games::tools::optiscaler::extract_optiscaler_archive_flat(&archive_path, &src).unwrap();
+    let game_id = "control-ultimate-edition";
+    let mut settings = AppSettings::default();
+    settings.set_game_path(&GameId::from(game_id), game.clone());
+    let (client, server) = session(settings, root.path()).await;
+    let catalog = call(&client, "optiscaler_catalog", json!({"game_id":game_id})).await;
+    assert_eq!(catalog["wiki"][0]["id"], game_id);
+    let audit = call(
+        &client,
+        "optiscaler_audit",
+        json!({"scope":"game", "game_id":game_id}),
+    )
+    .await;
+    assert_eq!(audit["status"], "missing");
+    let audit = call(&client, "optiscaler_audit", json!({"scope":"all"})).await;
+    assert!(
+        audit["games"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["game_id"] == game_id && row["status"] == "missing")
+    );
+    let mut input = json!({"scope":"game", "game_id":game_id, "action":"apply", "overrides": {"source_mode":"local_dir", "local_source_dir":src, "proxy_dll":"dxgi.dll"}});
+    let preview = call(&client, "optiscaler_configure", input.clone()).await;
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["blockers"], json!([]));
+    assert!(!game.join("dxgi.dll").exists());
+    input["dry_run"] = json!(false);
+    call(&client, "optiscaler_configure", input).await;
+    assert_eq!(
+        std::fs::read(game.join("dxgi.dll")).unwrap(),
+        b"fixture OptiScaler"
+    );
+    let removed = call(
+        &client,
+        "optiscaler_configure",
+        json!({"scope":"game", "game_id":game_id, "action":"remove", "dry_run":false}),
+    )
+    .await;
+    assert!(!game.join("dxgi.dll").exists());
+    call(
+        &client,
+        "optiscaler_configure",
+        json!({"scope":"game", "game_id":game_id, "action":"restore", "dry_run":false}),
+    )
+    .await;
+    assert_eq!(
+        std::fs::read(game.join("dxgi.dll")).unwrap(),
+        b"fixture OptiScaler"
+    );
+    assert!(Path::new(removed["backup_dir"].as_str().unwrap()).starts_with(root.path()));
+    let package = root.path().join("3077.wabbajack");
+    archive(
+        &package,
+        &[(
+            "modlist",
+            include_bytes!("../../modde-sources/tests/fixtures/3077_manifest.json"),
+        )],
+    );
+    let readiness = call(&client, "wabbajack_readiness", json!({"manifest":package})).await;
+    assert_eq!(readiness["readiness"]["normalized_game"], "cyberpunk2077");
+    assert!(readiness["readiness"]["archives"].as_u64().unwrap() > 0);
+    assert_eq!(
+        readiness["digests"]["package_sha256"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    client.cancel().await.unwrap();
+    server.await.unwrap();
+}

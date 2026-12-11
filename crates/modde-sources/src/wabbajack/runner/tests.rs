@@ -103,7 +103,8 @@ async fn tracked_update_prunes_only_unchanged_owned_files() {
     let old = temp.path().join("old");
     let new = temp.path().join("new");
     let game = temp.path().join("game");
-    let inventory_path = temp.path().join("state/deployment.json");
+    std::fs::create_dir(&game).unwrap();
+    let inventory_path = deployment_inventory_path(temp.path(), &game.canonicalize().unwrap());
     for (staging, files) in [
         (
             &old,
@@ -172,6 +173,13 @@ async fn tracked_update_prunes_only_unchanged_owned_files() {
         .unwrap(),
         inventory
     );
+    std::fs::write(game.join("Kept.dll"), b"modified").unwrap();
+    std::fs::remove_file(game.join("new.dll")).unwrap();
+    let drift = verify_wabbajack_deployment(temp.path(), &game)
+        .await
+        .unwrap();
+    assert!(drift.tracked);
+    assert_eq!((drift.modified, drift.missing, drift.unowned), (1, 1, 3));
 }
 
 #[cfg(unix)]

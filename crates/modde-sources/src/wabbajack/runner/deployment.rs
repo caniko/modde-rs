@@ -166,7 +166,8 @@ async fn live_file(game_dir: &Path, relative: &Path) -> Result<LiveFile> {
     Ok(LiveFile::Conflict)
 }
 
-pub(in crate::wabbajack) struct DeploymentDrift {
+#[derive(Debug, Serialize)]
+pub struct DeploymentDrift {
     pub tracked: bool,
     pub modified: usize,
     pub missing: usize,
@@ -214,6 +215,16 @@ pub(in crate::wabbajack) async fn inspect_live_deployment(
         }
     }
     Ok(drift)
+}
+
+/// Verify tracked deployment files against the hashes recorded when they were deployed.
+pub async fn verify_wabbajack_deployment(
+    staging_root: &Path,
+    game_dir: &Path,
+) -> Result<DeploymentDrift> {
+    let game_dir = tokio::fs::canonicalize(game_dir).await?;
+    let inventory = deployment_inventory_path(staging_root, &game_dir);
+    inspect_live_deployment(&game_dir, &inventory).await
 }
 
 /// Deploy MO2's winning files and replace the ownership inventory on success.

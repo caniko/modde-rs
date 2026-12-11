@@ -5,10 +5,17 @@ pub fn backup_optiscaler_install(
     game_id: Option<&str>,
     state: &OptiScalerInstallState,
 ) -> Result<Option<PathBuf>> {
+    backup_optiscaler_install_in(&optiscaler_backup_root(game_id), state)
+}
+
+pub(super) fn backup_optiscaler_install_in(
+    root: &Path,
+    state: &OptiScalerInstallState,
+) -> Result<Option<PathBuf>> {
     if state.recognized_files.is_empty() {
         return Ok(None);
     }
-    let backup_dir = optiscaler_backup_root(game_id).join(timestamp_slug());
+    let backup_dir = root.join(timestamp_slug());
     for file in &state.recognized_files {
         let src = state.executable_dir.join(&file.rel_path);
         let dst = backup_dir.join(&file.rel_path);
@@ -64,7 +71,11 @@ pub fn restore_latest_optiscaler_backup(game_id: &str, game_dir: &Path) -> Resul
 }
 
 pub(super) fn backup_for_executable(game_id: &str, executable_dir: &Path) -> Option<PathBuf> {
-    std::fs::read_dir(optiscaler_backup_root(Some(game_id)))
+    backup_for_executable_in(&optiscaler_backup_root(Some(game_id)), executable_dir)
+}
+
+pub(super) fn backup_for_executable_in(root: &Path, executable_dir: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(root)
         .ok()?
         .flatten()
         .filter_map(|entry| {
@@ -79,7 +90,11 @@ pub(super) fn backup_for_executable(game_id: &str, executable_dir: &Path) -> Opt
 }
 
 pub(super) fn optiscaler_backup_root(game_id: Option<&str>) -> PathBuf {
-    modde_core::paths::modde_data_dir()
+    optiscaler_backup_root_in(&modde_core::paths::modde_data_dir(), game_id)
+}
+
+pub(super) fn optiscaler_backup_root_in(data_dir: &Path, game_id: Option<&str>) -> PathBuf {
+    data_dir
         .join("tool-backups")
         .join("optiscaler")
         .join(game_id.unwrap_or("_unknown"))

@@ -115,7 +115,7 @@ impl BisectStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BisectSession {
     pub session_id: String,
     pub game_id: GameId,
@@ -134,7 +134,7 @@ pub struct BisectSession {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BisectStep {
     pub id: i64,
     pub session_id: String,

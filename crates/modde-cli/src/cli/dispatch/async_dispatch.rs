@@ -428,6 +428,7 @@ pub(super) fn dispatch_async(cli: Cli) -> Result<()> {
             Commands::Lock { action } => commands::lockfile::handle(action).await?,
             // Already handled above
             Commands::Profile { .. }
+            | Commands::Mcp
             | Commands::Config { .. }
             | Commands::Dev { .. }
             | Commands::Scan { .. }
