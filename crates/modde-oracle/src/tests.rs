@@ -335,7 +335,7 @@ fn aggregate_drops_small_cohorts_and_tracks_windows() {
     assert!((stat.lift - 4.0 / 3.0).abs() < 1e-9);
 
     let crash_free = aggregate_events(&[event(CompatEventKind::Session, &pair, 1)], 1);
-    assert_eq!(crash_free[0].lift, 0.0);
+    assert!(crash_free[0].lift.abs() < 1e-9);
 }
 
 #[test]

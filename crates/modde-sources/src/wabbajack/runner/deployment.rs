@@ -191,7 +191,7 @@ pub(in crate::wabbajack) async fn inspect_live_deployment(
                 LiveFile::Absent => drift.missing += 1,
                 LiveFile::Conflict => drift.modified += 1,
                 LiveFile::Regular if hash_file_sha256(&game_dir.join(path)).await? != *hash => {
-                    drift.modified += 1
+                    drift.modified += 1;
                 }
                 LiveFile::Regular => {}
             }

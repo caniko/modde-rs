@@ -26,11 +26,10 @@ pub(super) fn managed_paths_for_executable_dir(
         return managed_paths.clone();
     }
     let prefix = format!("{}/", normalize_rel_path(relative.to_string_lossy()));
-    let out = managed_paths
+    managed_paths
         .iter()
         .filter_map(|path| path.strip_prefix(&prefix).map(str::to_owned))
-        .collect();
-    out
+        .collect()
 }
 
 pub fn scan_optiscaler_install_in_dir(
@@ -209,7 +208,7 @@ pub(super) fn identify_optiscaler_version(
         let Ok(hash) = file_hash_hex(&dir.join("OptiScaler.dll")) else {
             continue;
         };
-        if proxy_hashes.iter().any(|candidate| *candidate == hash)
+        if proxy_hashes.contains(&hash.as_str())
             && let Some(tag) = dir.file_name().and_then(|name| name.to_str())
         {
             return OptiScalerVersionIdentity::CachedRelease(tag.to_string());

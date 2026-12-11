@@ -1,4 +1,4 @@
-//! OptiScaler Wiki compatibility metadata. A release recommendation is not a
+//! `OptiScaler` Wiki compatibility metadata. A release recommendation is not a
 //! claim that the Wiki tested that release or tested the game under Proton.
 
 use serde::Serialize;

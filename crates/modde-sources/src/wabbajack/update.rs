@@ -614,9 +614,9 @@ pub async fn plan_wabbajack_update(
             .filter(|v| !v.is_empty()),
         profile.installed_game_version.as_deref(),
     ) && required != current
-        && !version_key(required)
+        && version_key(required)
             .zip(version_key(current))
-            .is_some_and(|(a, b)| a == b)
+            .is_none_or(|(a, b)| a != b)
     {
         warnings.push(format!(
             "Target requires game version {required}; installed game version is {current}."

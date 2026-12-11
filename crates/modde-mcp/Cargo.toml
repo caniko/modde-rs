@@ -11,7 +11,18 @@ repository.workspace = true
 workspace = true
 
 [features]
-default = ["bethesda", "modde-games/all-games", "modde-sources/all-games", "modde-core/postgres", "modde-sources/rar", "modde-sources/bethesda-archives", "modde-games/linux-integrations", "modde-sources/linux-integrations", "modde-games/macos-integrations", "modde-sources/macos-integrations"]
+default = [
+  "bethesda",
+  "modde-games/all-games",
+  "modde-sources/all-games",
+  "modde-core/postgres",
+  "modde-sources/rar",
+  "modde-sources/bethesda-archives",
+  "modde-games/linux-integrations",
+  "modde-sources/linux-integrations",
+  "modde-games/macos-integrations",
+  "modde-sources/macos-integrations",
+]
 bethesda = ["modde-games/bethesda"]
 
 [dependencies]
@@ -22,7 +33,11 @@ modde-core.workspace = true
 modde-games.workspace = true
 modde-sources.workspace = true
 reqwest.workspace = true
-rmcp = { version = "3.11", default-features = false, features = ["server", "transport-io", "macros"] }
+rmcp = { version = "3.11", default-features = false, features = [
+  "server",
+  "transport-io",
+  "macros",
+] }
 schemars = "1.2"
 serde.workspace = true
 serde_json.workspace = true
