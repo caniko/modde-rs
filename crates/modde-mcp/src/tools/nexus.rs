@@ -163,13 +163,16 @@ async fn browse(state: &State, input: BrowseInput) -> Result<Value> {
         }
         Action::Search => {
             let query = required(input.query, "query")?;
-            let query: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
-            let result = api
-                .search_mods(&domain, &query, input.page.unwrap_or(1))
-                .await?;
-            Ok(
-                json!({"total": result.total, "mods": result.results.iter().map(mod_info).collect::<Vec<_>>()}),
-            )
+            let page = input.page.unwrap_or(1);
+            let mods = api.search_mods_gql(&domain, &query, page).await?;
+            Ok(json!({
+                "page": page,
+                "mods": mods.iter().map(|m| json!({
+                    "mod_id": m.mod_id, "name": m.name, "summary": m.summary,
+                    "version": m.version, "author": m.author, "picture_url": m.picture_url,
+                    "endorsements": m.endorsements, "game_domain": m.game_domain,
+                })).collect::<Vec<_>>()
+            }))
         }
         _ => unreachable!(),
     }
