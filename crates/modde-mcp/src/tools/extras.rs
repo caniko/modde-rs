@@ -6,6 +6,7 @@ use modde_core::ModId;
 use modde_core::backup::BackupManager;
 use modde_core::db::ExecutableConfigRow;
 use modde_core::save::{FingerprintCheck, SaveManager};
+use modde_games::library::context;
 use modde_games::tools::{self, AppliedFiles, ToolGameContext};
 use rmcp::{handler::server::wrapper::Parameters, tool, tool_router};
 use schemars::JsonSchema;
@@ -51,6 +52,7 @@ struct ToolInput {
 #[serde(rename_all = "snake_case")]
 enum SavesAction {
     List,
+    Adopt,
     Snapshot,
     Diff,
     Restore,
@@ -122,7 +124,7 @@ impl ModdeMcpServer {
     }
 
     #[tool(
-        description = "List, capture, diff, restore, or branch installation-scoped save snapshots."
+        description = "List, adopt existing saves into a first profile, capture, diff, restore, or branch installation-scoped save snapshots. Writes require dry_run=false."
     )]
     async fn saves_manage(&self, Parameters(input): Parameters<SavesInput>) -> ToolResult {
         respond(saves(&self.state, input).await)
@@ -316,16 +318,22 @@ async fn saves(state: &State, input: SavesInput) -> Result<Value> {
     let write = !input.dry_run
         && matches!(
             input.action,
-            SavesAction::Snapshot | SavesAction::Restore | SavesAction::Branch
+            SavesAction::Adopt | SavesAction::Snapshot | SavesAction::Restore | SavesAction::Branch
         );
     let _guard = state.mutation(write).await?;
-    let profile = state.profile(input.game_id, input.profile).await?;
-    let context = modde_games::library::context::for_game(
-        &state.settings().await,
-        profile.game_id.as_str(),
-        state.db(),
-    )
-    .await?;
+    let profile_name = if matches!(input.action, SavesAction::Adopt) {
+        Some(required(input.profile, "profile")?)
+    } else {
+        input.profile
+    };
+    let profile = state.profile(input.game_id, profile_name).await?;
+    let settings = state.settings().await;
+    let game_id = profile.game_id.as_str();
+    let context = if write {
+        context::for_game(&settings, game_id, state.db()).await?
+    } else {
+        context::preview_for_game(&settings, game_id, state.db()).await?
+    };
     context.require_save_management()?;
     let scope = &context.saves.scope;
     match input.action {
@@ -336,6 +344,31 @@ async fn saves(state: &State, input: SavesInput) -> Result<Value> {
                 json!({"snapshots": snapshots.iter().map(|s| json!({"revision": s.id, "message": s.message,
                 "timestamp": s.timestamp, "file_count": s.file_count, "fingerprint": s.fingerprint.as_ref().map(|f| json!({"hash": f.hash, "mod_ids": f.mod_ids}))})).collect::<Vec<_>>()}),
             )
+        }
+        SavesAction::Adopt => {
+            let dir = context
+                .saves
+                .directory
+                .as_deref()
+                .context("no saves directory for installation")?;
+            let sm = SaveManager::new(state.db());
+            let count = sm
+                .detect_unadopted(scope, dir)
+                .await?
+                .context("installation already has an active profile or has no saves to adopt")?;
+            let files = if write {
+                let id = profile.id.context("profile has no database ID")?;
+                let files = sm.adopt(scope, &profile.name, dir)?;
+                state.db().set_active_profile(scope, id).await?;
+                Some(files)
+            } else {
+                None
+            };
+            Ok(json!({
+                "dry_run": !write, "game_id": profile.game_id, "profile": profile.name,
+                "installation_id": context.game.id, "directory": dir,
+                "save_count": count, "files_adopted": files,
+            }))
         }
         SavesAction::Snapshot => {
             let path = context

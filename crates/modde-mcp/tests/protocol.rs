@@ -403,6 +403,78 @@ async fn rollback_refreshes_generated_state_in_the_selected_prefix() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn adoption_continues_first_selection_without_changing_live_saves() {
+    use modde_core::library::{LaunchSettings, LibraryPreferences, atomic_json};
+
+    let root = tempfile::tempdir().unwrap();
+    let game_id = "cyberpunk2077";
+    let game = root.path().join("game");
+    let saves = root.path().join("saves");
+    for path in [&game, &saves] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let save = saves.join("existing.sav");
+    std::fs::write(&save, b"existing save").unwrap();
+    let (client, mut child, installation) = production_session(root.path(), game_id, &game).await;
+    let mut prefs = LibraryPreferences::default();
+    prefs.launches.insert(
+        installation.clone(),
+        LaunchSettings {
+            save_directory: Some(saves),
+            ..Default::default()
+        },
+    );
+    let data = root.path().join("data/modde");
+    atomic_json(&data.join("library.json"), &prefs).unwrap();
+    for profile in ["original", "next"] {
+        call(
+            &client,
+            "profile_manage",
+            json!({"action":"create", "game_id":game_id, "profile":profile, "dry_run":false}),
+        )
+        .await;
+    }
+    let selection =
+        json!({"action":"select", "game_id":game_id, "profile":"original", "dry_run":false});
+    let blocked = call(&client, "profile_manage", selection.clone()).await;
+    assert_eq!(blocked["adoption_required"], true);
+    assert_eq!(blocked["installation_id"], json!(installation));
+    let mut adopt = blocked["adopt_with"]["arguments"].clone();
+    let preview = call(&client, "saves_manage", adopt.clone()).await;
+    assert_eq!(preview["save_count"], 1);
+    assert!(preview["files_adopted"].is_null());
+    assert!(!data.join("saves").exists());
+    assert_eq!(std::fs::read(&save).unwrap(), b"existing save");
+    adopt["dry_run"] = json!(false);
+    let applied = call(&client, "saves_manage", adopt.clone()).await;
+    assert_eq!(applied["files_adopted"], 1);
+    assert_eq!(applied["installation_id"], json!(installation));
+    assert_eq!(std::fs::read(&save).unwrap(), b"existing save");
+    let history = call(
+        &client,
+        "saves_manage",
+        json!({"action":"list", "game_id":game_id, "profile":"original"}),
+    )
+    .await;
+    assert_eq!(history["snapshots"][0]["file_count"], 1);
+    let selected = call(&client, "profile_manage", selection).await;
+    assert_eq!(selected["profile"]["name"], "original");
+
+    adopt["profile"] = json!("next");
+    let repeat = client
+        .call_tool(
+            CallToolRequestParams::new("saves_manage")
+                .with_arguments(adopt.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap_err();
+    assert!(repeat.to_string().contains("already has an active profile"));
+    client.cancel().await.unwrap();
+    child.kill().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn select_snapshots_the_outgoing_profiles_mod_fingerprint() {
     use modde_core::library::{LaunchSettings, LibraryPreferences, atomic_json};
 

@@ -139,9 +139,17 @@ async fn profile(state: &State, input: ProfileInput) -> Result<Value> {
                     .activate_profile(pm, &profile.name, fingerprint.as_ref())
                     .await?
                 {
-                    return Ok(
-                        json!({"selected": false, "adoption_required": true, "save_count": save_count}),
-                    );
+                    return Ok(json!({
+                        "selected": false, "adoption_required": true, "save_count": save_count,
+                        "installation_id": context.game.id,
+                        "adopt_with": {
+                            "tool": "saves_manage",
+                            "arguments": {
+                                "action": "adopt", "game_id": profile.game_id,
+                                "profile": profile.name, "dry_run": true,
+                            },
+                        },
+                    }));
                 }
             }
             let mut settings = state.settings.lock().await;
