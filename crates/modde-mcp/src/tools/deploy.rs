@@ -251,6 +251,14 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
         }
         Ok(())
     };
+    let other_patchers = async || {
+        if state.isolated {
+            Ok(Vec::new())
+        } else {
+            modde_games::patcher::other_profile_output_links(&state.profiles, &profile, &target)
+                .await
+        }
+    };
     if let ProfileSource::Wabbajack { manifest_hash } = &profile.source {
         let package_staging = state.data_dir.join("staging").join(&profile.name);
         if matches!(input.action, Action::Verify) {
@@ -268,7 +276,9 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
             matches!(input.action, Action::Deploy | Action::Preview),
             "use Wabbajack install/update to change tracked Wabbajack deployments"
         );
+        let stale_patchers: LinkMap = other_patchers().await?.into_iter().collect();
         let steam_launch_options = if write {
+            remove_owned_links(&stale_patchers)?;
             let deployed_staging = modde_sources::wabbajack::runner::deploy_mo2_to_game(
                 &package_staging,
                 &install,
@@ -287,7 +297,8 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
         };
         return Ok(
             json!({"dry_run": !write, "profile": profile.name, "staging": package_staging,
-                "destination": install, "steam_launch_options": steam_launch_options}),
+                "destination": install, "steam_launch_options": steam_launch_options,
+                "replaced_links": stale_patchers.keys().collect::<Vec<_>>()}),
         );
     }
     let scope = modde_core::library::installation_id(
@@ -360,6 +371,7 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
             })
             .collect();
         check_alternate_destinations(&restored, &live_alternate, &store)?;
+        normal.extend(other_patchers().await?);
         if !state.isolated {
             normal.extend(
                 modde_games::patcher::owned_output_links(state.db(), &profile, &target).await?,
@@ -506,6 +518,7 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
     let normal_deploy = matches!(input.action, Action::Deploy | Action::Preview);
     let replaced = if normal_deploy {
         check_alternate_destinations(&alternate, &live_alternate, &store)?;
+        normal.extend(other_patchers().await?);
         replaced_links(&normal, &live_alternate, &alternate)
     } else {
         Vec::new()

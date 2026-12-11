@@ -175,6 +175,17 @@ pub(super) async fn install_managed_output(
 
 // Patchers emit paths relative to their mod root, not base deploy routing paths.
 pub(super) fn output_path(root: &Path, rel_path: &str) -> Result<PathBuf> {
+    let dest = output_location(root, rel_path)?;
+    if let Some(dir) = blocked_output_parent(root, &dest)? {
+        anyhow::bail!(
+            "patcher output parent is not a directory: {}",
+            dir.display()
+        );
+    }
+    Ok(dest)
+}
+
+pub(super) fn output_location(root: &Path, rel_path: &str) -> Result<PathBuf> {
     let relative = Path::new(rel_path);
     ensure!(
         !relative.as_os_str().is_empty()
@@ -183,21 +194,25 @@ pub(super) fn output_path(root: &Path, rel_path: &str) -> Result<PathBuf> {
                 .all(|c| matches!(c, Component::Normal(_))),
         "invalid patcher output path: {rel_path}"
     );
-    let dest = case_match_path(root, relative)?;
+    Ok(case_match_path(root, relative)?)
+}
+
+pub(super) fn blocked_output_parent<'a>(root: &Path, dest: &'a Path) -> Result<Option<&'a Path>> {
     let mut parent = dest.parent();
     while let Some(dir) = parent.filter(|dir| *dir != root) {
         match dir.symlink_metadata() {
-            Ok(metadata) => ensure!(
-                metadata.is_dir(),
-                "patcher output parent is not a directory: {}",
-                dir.display()
-            ),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(metadata) if !metadata.is_dir() => return Ok(Some(dir)),
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
             Err(error) => return Err(error.into()),
         }
         parent = dir.parent();
     }
-    Ok(dest)
+    Ok(None)
 }
 
 pub(super) fn check_output_destination(dest: &Path, source: &Path) -> Result<()> {
@@ -309,11 +324,12 @@ pub(super) fn move_file(src: &Path, dst: &Path) -> Result<()> {
     }
 }
 
+pub(super) fn profile_generated_dir(game_id: &str, profile_name: &str) -> PathBuf {
+    paths::generated_dir().join(game_id).join(profile_name)
+}
+
 pub fn stage_generated_dir(profile: &Profile, stage_name: &str) -> PathBuf {
-    paths::generated_dir()
-        .join(profile.game_id.as_str())
-        .join(&profile.name)
-        .join(stage_name)
+    profile_generated_dir(profile.game_id.as_str(), &profile.name).join(stage_name)
 }
 
 pub fn require_profile_id(profile: &Profile) -> Result<i64> {

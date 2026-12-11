@@ -10,9 +10,10 @@ use modde_core::profile::{Profile, ProfileManager};
 use modde_core::{ModdeDb, PatcherStageRow, PatcherStageSettings, paths};
 
 use super::fs_ops::{
-    check_output_destination, compute_next_manifest, copy_dir_recursive, install_managed_output,
-    output_path, patcher_cache_key, patcher_time_id, project_outputs, remove_dir_if_exists,
-    require_profile_id, snapshot_dir, stage_generated_dir, write_load_order,
+    blocked_output_parent, check_output_destination, compute_next_manifest, copy_dir_recursive,
+    install_managed_output, output_location, output_path, patcher_cache_key, patcher_time_id,
+    profile_generated_dir, project_outputs, remove_dir_if_exists, require_profile_id, snapshot_dir,
+    stage_generated_dir, write_load_order,
 };
 use super::process::{run_command_stage, run_synthesis_stage};
 
@@ -230,6 +231,30 @@ pub async fn owned_output_links(
     plan_output_reset(db, profile, &[], game_mod_dir).await
 }
 
+/// Discover links owned by other profiles of this game at this mod root.
+pub async fn other_profile_output_links(
+    pm: &ProfileManager,
+    selected: &Profile,
+    game_mod_dir: &Path,
+) -> Result<Vec<(PathBuf, PathBuf)>> {
+    let mut owned = Vec::new();
+    for profile in pm.list_for_game(&selected.game_id).await? {
+        if Some(profile.id) != selected.id {
+            modde_core::profile::validate_profile_name(&profile.name)?;
+            collect_output_links(
+                pm.db(),
+                profile.id,
+                &profile_generated_dir(profile.game_id.as_str(), &profile.name),
+                &[],
+                game_mod_dir,
+                &mut owned,
+            )
+            .await?;
+        }
+    }
+    Ok(owned)
+}
+
 async fn plan_output_reset(
     db: &ModdeDb,
     profile: &Profile,
@@ -240,16 +265,45 @@ async fn plan_output_reset(
         return Ok(Vec::new());
     };
     let mut owned = Vec::new();
+    collect_output_links(
+        db,
+        id,
+        &profile_generated_dir(profile.game_id.as_str(), &profile.name),
+        enabled,
+        game_mod_dir,
+        &mut owned,
+    )
+    .await?;
+    Ok(owned)
+}
+
+async fn collect_output_links(
+    db: &ModdeDb,
+    id: i64,
+    generated_dir: &Path,
+    enabled: &[PatcherStageRow],
+    game_mod_dir: &Path,
+    owned: &mut Vec<(PathBuf, PathBuf)>,
+) -> Result<()> {
     for row in db.list_all_patcher_stage_outputs(id).await? {
-        let generated = stage_generated_dir(profile, &row.stage_name).join(&row.rel_path);
-        let dest = output_path(game_mod_dir, &row.rel_path)?;
-        if fs::read_link(&dest).is_ok_and(|link| link == generated) {
-            owned.push((dest, generated));
-        } else if enabled.iter().any(|stage| stage.name == row.stage_name) {
-            check_output_destination(&dest, &generated)?;
+        let generated = generated_dir.join(&row.stage_name).join(&row.rel_path);
+        if enabled.iter().any(|stage| stage.name == row.stage_name) {
+            let dest = output_path(game_mod_dir, &row.rel_path)?;
+            if fs::read_link(&dest).is_ok_and(|link| link == generated) {
+                owned.push((dest, generated));
+            } else {
+                check_output_destination(&dest, &generated)?;
+            }
+        } else {
+            let dest = output_location(game_mod_dir, &row.rel_path)?;
+            if fs::read_link(&dest).is_ok_and(|link| link == generated)
+                && blocked_output_parent(game_mod_dir, &dest)?.is_none()
+            {
+                owned.push((dest, generated));
+            }
         }
     }
-    Ok(owned)
+    Ok(())
 }
 
 pub async fn run_stage(

@@ -149,6 +149,88 @@ fn command(
 const SH: &str = "/bin/sh";
 
 #[tokio::test]
+async fn switching_profiles_retires_generated_links_only_at_the_selected_installation() {
+    let Some(plugin) = modde_games::resolve_game_plugin("baldurs-gate3") else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let (db, outgoing) = setup(root.path(), ProfileSource::default()).await;
+    let mut incoming = Profile {
+        id: None,
+        name: "incoming".into(),
+        overrides: root.path().join("modde/profiles/incoming/overrides"),
+        ..outgoing.clone()
+    };
+    incoming.id = Some(db.create_profile(&incoming).await.unwrap());
+    let first = root.path().join("game");
+    let second = root.path().join("other-game");
+    let prefix = root.path().join("prefix");
+    let other_prefix = root.path().join("other-prefix");
+    for path in [&first, &second, &outgoing.overrides, &incoming.overrides] {
+        fs::create_dir_all(path).unwrap();
+    }
+    db.save_patcher_stage(&command(
+        &outgoing,
+        "patch",
+        true,
+        0,
+        SH.into(),
+        r#"cd "$MODDE_PATCHER_DATA_DIR"; printf patch > patched.txt; printf patch > replaced.txt"#,
+    ))
+    .await
+    .unwrap();
+    let mods = plugin.mod_root_at(&first, Some(&prefix)).unwrap();
+    let other_mods = plugin.mod_root_at(&second, Some(&other_prefix)).unwrap();
+    let output = mods.join("patched.txt");
+    let foreign = mods.join("replaced.txt");
+    let mut mcp = Mcp::start(root.path()).await;
+    for (install, prefix) in [(&first, &prefix), (&second, &other_prefix)] {
+        assert_success(
+            &mcp.deploy(&outgoing, install, prefix, "deploy", false)
+                .await,
+        );
+    }
+    let generated = fs::read_link(&output).unwrap();
+    fs::remove_file(&foreign).unwrap();
+    fs::write(&foreign, b"foreign").unwrap();
+
+    let preview = mcp.deploy(&incoming, &first, &prefix, "deploy", true).await;
+    assert_success(&preview);
+    assert_eq!(
+        preview["result"]["structuredContent"]["data"]["replaced_links"],
+        json!([output])
+    );
+    assert_eq!(fs::read_link(&output).unwrap(), generated);
+    for _ in 0..2 {
+        assert_success(
+            &mcp.deploy(&incoming, &first, &prefix, "deploy", false)
+                .await,
+        );
+        assert!(!output.is_symlink());
+    }
+    assert_eq!(fs::read(&foreign).unwrap(), b"foreign");
+    assert_eq!(
+        fs::read_link(other_mods.join("patched.txt")).unwrap(),
+        generated
+    );
+    assert_eq!(fs::read(&generated).unwrap(), b"patch");
+
+    fs::remove_file(&foreign).unwrap();
+    assert_success(
+        &mcp.deploy(&outgoing, &first, &prefix, "deploy", false)
+            .await,
+    );
+    assert_eq!(fs::read_link(&output).unwrap(), generated);
+    assert_success(
+        &mcp.deploy(&incoming, &first, &prefix, "rollback", false)
+            .await,
+    );
+    assert!(!output.is_symlink());
+    assert_eq!(fs::read(&generated).unwrap(), b"patch");
+    assert!(other_mods.join("patched.txt").is_symlink());
+}
+
+#[tokio::test]
 async fn rollback_regenerates_and_purge_removes_only_owned_patcher_links() {
     let Some(plugin) = modde_games::resolve_game_plugin("baldurs-gate3") else {
         return;
@@ -369,6 +451,30 @@ async fn wabbajack_redeploy_reports_patcher_failures_after_projecting_base() {
     }
     fs::write(wabbajack.join("wabbajack.txt"), b"package").unwrap();
     let mut mcp = Mcp::start(root.path()).await;
+    let mut previous = Profile {
+        id: None,
+        name: "previous".into(),
+        source: ProfileSource::default(),
+        overrides: root.path().join("modde/profiles/previous/overrides"),
+        ..profile.clone()
+    };
+    previous.id = Some(db.create_profile(&previous).await.unwrap());
+    fs::create_dir_all(&previous.overrides).unwrap();
+    db.save_patcher_stage(&command(
+        &previous,
+        "patch",
+        true,
+        0,
+        SH.into(),
+        r#"printf previous > "$MODDE_PATCHER_DATA_DIR/generated.txt""#,
+    ))
+    .await
+    .unwrap();
+    assert_success(
+        &mcp.deploy(&previous, &install, &prefix, "deploy", false)
+            .await,
+    );
+    let outgoing = fs::read_link(mods.join("generated.txt")).unwrap();
     db.save_patcher_stage(&command(
         &profile,
         "package",
@@ -389,6 +495,7 @@ async fn wabbajack_redeploy_reports_patcher_failures_after_projecting_base() {
         "{failed}"
     );
     assert!(!install.join("wabbajack.txt").exists());
+    assert_eq!(fs::read_link(mods.join("generated.txt")).unwrap(), outgoing);
     db.save_patcher_stage(&command(
         &profile,
         "package",
@@ -403,6 +510,8 @@ async fn wabbajack_redeploy_reports_patcher_failures_after_projecting_base() {
         .deploy(&profile, &install, &prefix, "deploy", false)
         .await;
     assert!(failed.to_string().contains("Some(97)"), "{failed}");
+    assert!(!mods.join("generated.txt").is_symlink());
+    assert_eq!(fs::read(outgoing).unwrap(), b"previous");
     db.save_patcher_stage(&command(
         &profile,
         "package",
