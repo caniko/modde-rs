@@ -223,12 +223,13 @@ other titles — MangoHud, vkBasalt, GameMode, ReShade, OptiScaler, and per-game
 Proton settings. See the [Tools & Overlays guide](../guides/tools.md) for the
 full workflow.
 
-Cyberpunk does **not** ship a built-in OptiScaler profile in modde's registry
-(its `optiscaler_profiles` list is empty, unlike Stellar Blade). You can still
-enable and apply OptiScaler manually with `modde tool enable optiscaler` /
-`modde tool apply optiscaler`, but you choose the proxy DLL and release yourself —
-modde does not auto-select a known-good proxy for this title. `dxgi.dll` is the
-proxy most OptiScaler/upscaling setups use on Cyberpunk.
+Cyberpunk ships with a [community OptiScaler profile][optiscaler-wiki] that selects
+`dxgi.dll` and pins OptiScaler `v0.9.5`. It does not enable the tool automatically.
+On AMD or Intel with ray or path tracing, prefer XeSS or FSR input to avoid
+noisy DLSS Ray Reconstruction. For frame generation, use DLSSG via Streamline,
+not FSR-FG input.
+
+[optiscaler-wiki]: https://github.com/optiscaler/OptiScaler/wiki/Cyberpunk-2077
 
 ### Wine DLL overrides
 

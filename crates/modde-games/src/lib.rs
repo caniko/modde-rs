@@ -15,6 +15,8 @@ pub mod bethesda;
 pub mod bg3;
 #[cfg(feature = "cyberpunk")]
 pub mod cyberpunk;
+#[cfg(feature = "decima")]
+pub mod decima;
 pub mod detection;
 #[cfg(feature = "gamebryo")]
 pub mod gamebryo;

@@ -44,6 +44,15 @@ mod releases;
 mod runtime;
 mod scan;
 mod settings;
+pub mod wiki;
+pub mod workflow;
+pub use workflow::{
+    OptiScalerAuditReport, OptiScalerAuditStatus, OptiScalerBatchConfigureReport,
+    OptiScalerConfigureAction, OptiScalerConfigureOptions, OptiScalerConfigureReport,
+    OptiScalerGameIssue, OptiScalerHardware, OptiScalerMultiGameAuditReport, audit_game_optiscaler,
+    audit_installed_games_optiscaler, configure_all_optiscaler, configure_game_optiscaler,
+    detect_hardware,
+};
 
 #[cfg(test)]
 mod tests;
@@ -133,7 +142,8 @@ pub const FGMOD_DELETED_DLLS: &[&str] = &[
     "OptiScaler.dll",
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OptiScalerInstallStatus {
     Absent,
     Managed,
@@ -154,7 +164,8 @@ impl std::fmt::Display for OptiScalerInstallStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OptiScalerVersionIdentity {
     CachedRelease(String),
     FileMetadata(String),
@@ -173,14 +184,14 @@ impl std::fmt::Display for OptiScalerVersionIdentity {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct OptiScalerDetectedFile {
     pub rel_path: PathBuf,
     pub hash: Option<String>,
     pub managed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct OptiScalerInstallState {
     pub status: OptiScalerInstallStatus,
     pub executable_dir: PathBuf,

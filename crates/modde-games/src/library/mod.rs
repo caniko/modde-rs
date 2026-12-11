@@ -102,8 +102,19 @@ pub struct Catalogue {
 
 pub fn catalogue(settings: &AppSettings) -> Result<Catalogue> {
     let preferences = modde_core::library::LibraryPreferences::load()?;
+    let mut result = discover(settings, preferences.steam_id.as_deref());
+    modde_core::library::LibraryPreferences::try_update_at(
+        &modde_core::library::LibraryPreferences::path(),
+        |prefs| reconcile_installations(&mut result.games, prefs),
+    )?;
+    result.games = merge_games(result.games);
+    Ok(result)
+}
+
+/// Read discovery sources without reconciling or writing installation identities.
+pub(crate) fn discover(settings: &AppSettings, steam_id: Option<&str>) -> Catalogue {
     let mut result = Catalogue::default();
-    providers::steam(&mut result, preferences.steam_id.as_deref());
+    providers::steam(&mut result, steam_id);
     providers::heroic(&mut result);
     // Preserve registered-game fallbacks (for example a known Steam common
     // directory with no manifest), without restricting the owned catalogue.
@@ -142,12 +153,7 @@ pub fn catalogue(settings: &AppSettings) -> Result<Catalogue> {
             Some(configured.path.clone()),
         ));
     }
-    modde_core::library::LibraryPreferences::try_update_at(
-        &modde_core::library::LibraryPreferences::path(),
-        |prefs| reconcile_installations(&mut result.games, prefs),
-    )?;
-    result.games = merge_games(result.games);
-    Ok(result)
+    result
 }
 
 fn reconcile_installations(

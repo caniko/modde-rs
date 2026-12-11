@@ -73,7 +73,8 @@ fn optiscaler_apply_removes_stale_alternate_proxy_dlls() {
     let game = tempfile::tempdir().expect("game");
     std::fs::write(source.path().join("OptiScaler.dll"), b"new dll").expect("source dll");
     std::fs::write(source.path().join("OptiScaler.ini"), "[FSR]\n").expect("source ini");
-    std::fs::write(game.path().join("d3d12.dll"), b"old proxy").expect("stale proxy");
+    std::fs::write(game.path().join("d3d12.dll"), b"old OptiScaler proxy").expect("stale proxy");
+    std::fs::write(game.path().join("winmm.dll"), b"unrelated ASI loader").expect("another mod");
 
     let mut config = OptiScaler.default_config();
     config.set("source_mode", serde_json::json!("local_dir"));
@@ -87,6 +88,10 @@ fn optiscaler_apply_removes_stale_alternate_proxy_dlls() {
 
     assert!(game.path().join("dxgi.dll").is_file());
     assert!(!game.path().join("d3d12.dll").exists());
+    assert_eq!(
+        std::fs::read(game.path().join("winmm.dll")).unwrap(),
+        b"unrelated ASI loader"
+    );
 }
 
 #[test]
@@ -221,6 +226,8 @@ fn optiscaler_uses_bundled_optipatcher_from_source_plugins() {
             .expect("deployed optipatcher"),
         b"bundled asi"
     );
+    let ini = std::fs::read_to_string(game.path().join("OptiScaler.ini")).unwrap();
+    assert_eq!(parse_optiscaler_ini(&ini)["Plugins.LoadAsiPlugins"], "true");
 }
 
 #[test]

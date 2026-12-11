@@ -3,6 +3,7 @@
     feature = "bethesda",
     feature = "cyberpunk",
     feature = "gamebryo",
+    feature = "decima",
     feature = "bg3",
     feature = "oblivion-remastered",
     feature = "ue4",
@@ -10,6 +11,15 @@
 ))]
 use super::classifiers::*;
 use super::*;
+
+#[cfg(any(
+    feature = "bethesda",
+    feature = "cyberpunk",
+    feature = "decima",
+    feature = "ue4",
+    feature = "witcher3"
+))]
+use crate::tools::optiscaler::wiki;
 
 pub const SUPPORTED_GAME_IDS: &[&str] = &[
     #[cfg(feature = "bethesda")]
@@ -42,6 +52,8 @@ pub const SUPPORTED_GAME_IDS: &[&str] = &[
     "witcher3",
     #[cfg(feature = "ue4")]
     "subnautica2",
+    #[cfg(feature = "decima")]
+    crate::decima::ID,
 ];
 
 pub static GAME_REGISTRY: &[GameRegistration] = &[
@@ -66,7 +78,7 @@ pub static GAME_REGISTRY: &[GameRegistration] = &[
         save_dependency_analyzer: Some(&crate::bethesda::save_analysis::SKYRIM_SAVE_ANALYZER),
         collision_classifier: Some(bethesda_collision_classifier),
         hot_deploy: HotDeploySupport::Unsupported,
-        optiscaler_profiles: &[],
+        optiscaler_profiles: &[wiki::SKYRIM_SE.profile()],
     },
     #[cfg(feature = "bethesda")]
     GameRegistration {
@@ -183,7 +195,7 @@ pub static GAME_REGISTRY: &[GameRegistration] = &[
         save_dependency_analyzer: None,
         collision_classifier: Some(cyberpunk_collision_classifier),
         hot_deploy: HotDeploySupport::Experimental,
-        optiscaler_profiles: crate::cyberpunk::CYBERPUNK_OPTISCALER_PROFILES,
+        optiscaler_profiles: &[wiki::CYBERPUNK.profile()],
     },
     #[cfg(feature = "ue4")]
     GameRegistration {
@@ -211,7 +223,7 @@ pub static GAME_REGISTRY: &[GameRegistration] = &[
         save_dependency_analyzer: None,
         collision_classifier: Some(ue4_collision_classifier),
         hot_deploy: HotDeploySupport::Unsupported,
-        optiscaler_profiles: crate::ue4::STELLAR_BLADE_OPTISCALER_PROFILES,
+        optiscaler_profiles: &[wiki::STELLAR_BLADE.profile()],
     },
     #[cfg(feature = "bg3")]
     GameRegistration {
@@ -372,7 +384,7 @@ pub static GAME_REGISTRY: &[GameRegistration] = &[
         save_dependency_analyzer: None,
         collision_classifier: Some(witcher_collision_classifier),
         hot_deploy: HotDeploySupport::Unsupported,
-        optiscaler_profiles: &[],
+        optiscaler_profiles: &[wiki::WITCHER3.profile()],
     },
     #[cfg(feature = "ue4")]
     GameRegistration {
@@ -395,6 +407,29 @@ pub static GAME_REGISTRY: &[GameRegistration] = &[
         save_dependency_analyzer: None,
         collision_classifier: Some(ue4_collision_classifier),
         hot_deploy: HotDeploySupport::Unsupported,
-        optiscaler_profiles: &[],
+        optiscaler_profiles: &[wiki::SUBNAUTICA2.profile()],
+    },
+    #[cfg(feature = "decima")]
+    GameRegistration {
+        game_id: crate::decima::ID,
+        display_name: crate::decima::TITLE,
+        engine: EngineFamily::Generic,
+        launcher: LauncherIds {
+            steam_app_id: Some(crate::decima::STEAM_ID),
+            steam_dir: Some("DEATH STRANDING DIRECTORS CUT"),
+            heroic_gog_app_id: None,
+            heroic_epic_app_id: None,
+        },
+        wabbajack_names: &[],
+        nexus_domain: Some("deathstranding"),
+        nexus_game_id: Some(3392),
+        supports_save_profiles: true,
+        plugin: &crate::decima::DEATH_STRANDING_DC,
+        scanner: Some(&crate::decima::SCANNER),
+        save_tracker: Some(&crate::decima::SAVES),
+        save_dependency_analyzer: None,
+        collision_classifier: Some(generic_collision_classifier),
+        hot_deploy: HotDeploySupport::Unsupported,
+        optiscaler_profiles: &[wiki::DEATH_STRANDING_DC.profile()],
     },
 ];

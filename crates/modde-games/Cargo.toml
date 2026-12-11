@@ -34,6 +34,7 @@ all-games = [
   "bethesda",
   "gamebryo",
   "cyberpunk",
+  "decima",
   "ue4",
   "bg3",
   "stardew",
@@ -44,6 +45,7 @@ all-games = [
 bethesda = ["modde-core/bethesda-archives", "dep:lz4_flex", "dep:serde_yaml_ng"]
 gamebryo = ["modde-core/bethesda-archives"]
 cyberpunk = ["dep:which"]
+decima = []
 ue4 = []
 bg3 = []
 stardew = []

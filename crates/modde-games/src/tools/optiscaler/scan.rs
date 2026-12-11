@@ -6,9 +6,7 @@ pub fn scan_optiscaler_install(
     game_dir: &Path,
     managed_paths: &BTreeSet<String>,
 ) -> Result<OptiScalerInstallState> {
-    let executable_dir = crate::resolve_game_plugin(game_id)
-        .map(|plugin| plugin.executable_dir(game_dir))
-        .unwrap_or_else(|| game_dir.to_path_buf());
+    let executable_dir = game_executable_dir(game_id, game_dir)?;
     let executable_managed_paths =
         managed_paths_for_executable_dir(game_dir, &executable_dir, managed_paths);
     let mut state = scan_optiscaler_install_in_dir(&executable_dir, &executable_managed_paths)?;
@@ -21,21 +19,17 @@ pub(super) fn managed_paths_for_executable_dir(
     executable_dir: &Path,
     managed_paths: &BTreeSet<String>,
 ) -> BTreeSet<String> {
-    let mut out = managed_paths.clone();
-    let Ok(executable_rel) = executable_dir.strip_prefix(game_dir) else {
-        return out;
+    let Ok(relative) = executable_dir.strip_prefix(game_dir) else {
+        return BTreeSet::new();
     };
-    let executable_prefix = normalize_rel_path(executable_rel.to_string_lossy());
-    let executable_prefix = executable_prefix.trim_end_matches('/');
-    if executable_prefix.is_empty() {
-        return out;
+    if relative.as_os_str().is_empty() {
+        return managed_paths.clone();
     }
-    let prefix = format!("{executable_prefix}/");
-    for path in managed_paths {
-        if let Some(stripped) = path.strip_prefix(&prefix) {
-            out.insert(stripped.to_string());
-        }
-    }
+    let prefix = format!("{}/", normalize_rel_path(relative.to_string_lossy()));
+    let out = managed_paths
+        .iter()
+        .filter_map(|path| path.strip_prefix(&prefix).map(str::to_owned))
+        .collect();
     out
 }
 
@@ -46,20 +40,29 @@ pub fn scan_optiscaler_install_in_dir(
     let mut recognized_files = Vec::new();
     let mut proxy_dlls = Vec::new();
     let mut companion_files = Vec::new();
-    let config_path = executable_dir
-        .join("OptiScaler.ini")
-        .exists()
-        .then(|| executable_dir.join("OptiScaler.ini"));
+    let ini = modde_core::fs::case_match_path(executable_dir, Path::new("OptiScaler.ini"))?;
+    let config_path = ini.is_file().then_some(ini);
 
     for &name in OPTISCALER_PROXY_DLLS {
-        let path = executable_dir.join(name);
-        if path.is_file() && is_likely_optiscaler_proxy(&path, name) {
+        let path = modde_core::fs::case_match_path(executable_dir, Path::new(name))?;
+        if path.is_file() && is_likely_optiscaler_proxy(&path) {
             proxy_dlls.push(name.to_string());
             push_detected_file(executable_dir, &path, managed_paths, &mut recognized_files);
         }
     }
     if let Some(path) = &config_path {
         push_detected_file(executable_dir, path, managed_paths, &mut recognized_files);
+    }
+    let patcher =
+        modde_core::fs::case_match_path(executable_dir, Path::new("plugins/OptiPatcher.asi"))?;
+    if patcher.is_file() {
+        companion_files.push(patcher.clone());
+        push_detected_file(
+            executable_dir,
+            &patcher,
+            managed_paths,
+            &mut recognized_files,
+        );
     }
     for entry in std::fs::read_dir(executable_dir)
         .into_iter()
@@ -71,19 +74,23 @@ pub fn scan_optiscaler_install_in_dir(
             continue;
         };
         let lower = name.to_ascii_lowercase();
+        let managed = path
+            .strip_prefix(executable_dir)
+            .is_ok_and(|rel| managed_paths.contains(&normalize_rel_path(rel.to_string_lossy())));
         let is_companion = OPTISCALER_COMPANION_FILES
             .iter()
             .any(|known| known.eq_ignore_ascii_case(name))
             || ((lower.starts_with("libxess") || lower.starts_with("amd_fidelityfx"))
                 && lower.ends_with(".dll"));
-        if path.is_file() && is_companion {
+        if path.is_file()
+            && (managed || is_companion && (!proxy_dlls.is_empty() || config_path.is_some()))
+        {
             companion_files.push(path.clone());
             push_detected_file(executable_dir, &path, managed_paths, &mut recognized_files);
         }
         if path.is_dir()
-            && OPTISCALER_COMPANION_DIRS
-                .iter()
-                .any(|known| known.eq_ignore_ascii_case(name))
+            && name.eq_ignore_ascii_case(OPTISCALER_AGILITY_DIR)
+            && (!proxy_dlls.is_empty() || config_path.is_some())
         {
             companion_files.push(path.clone());
             collect_detected_dir(executable_dir, &path, managed_paths, &mut recognized_files)?;
@@ -135,16 +142,49 @@ pub fn scan_optiscaler_install_in_dir(
         latest_backup,
     })
 }
-pub(super) fn is_likely_optiscaler_proxy(path: &Path, name: &str) -> bool {
-    if name.eq_ignore_ascii_case("OptiScaler.asi") {
+pub(super) fn is_likely_optiscaler_proxy(path: &Path) -> bool {
+    if has_optiscaler_marker(path) {
         return true;
     }
+    let cached = cached_release_dirs();
+    if cached.is_empty() {
+        return false;
+    }
     let Ok(hash) = file_hash_hex(path) else {
-        return true;
+        return false;
     };
-    cached_release_dirs().into_iter().any(|dir| {
+    cached.into_iter().any(|dir| {
         file_hash_hex(&dir.join("OptiScaler.dll")).ok().as_deref() == Some(hash.as_str())
-    }) || path.metadata().is_ok_and(|metadata| metadata.len() > 0)
+    })
+}
+
+fn has_optiscaler_marker(path: &Path) -> bool {
+    const MARKER: &[u8] = b"optiscaler";
+    const WIDE: &[u8] = b"o\0p\0t\0i\0s\0c\0a\0l\0e\0r\0";
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buffer = [0; 8192];
+    let mut carry = 0;
+    while let Ok(count) = file.read(&mut buffer[carry..]) {
+        if count == 0 {
+            break;
+        }
+        let total = carry + count;
+        let bytes = &buffer[..total];
+        if bytes
+            .windows(MARKER.len())
+            .any(|window| window.eq_ignore_ascii_case(MARKER))
+            || bytes
+                .windows(WIDE.len())
+                .any(|window| window.eq_ignore_ascii_case(WIDE))
+        {
+            return true;
+        }
+        carry = total.min(WIDE.len() - 1);
+        buffer.copy_within(total - carry..total, 0);
+    }
+    false
 }
 
 pub(super) fn identify_optiscaler_version(
@@ -239,26 +279,12 @@ pub(super) fn collect_detected_dir(
     Ok(())
 }
 
-pub(super) fn collect_relative_files(
+pub(super) fn copy_dir_recursive(
     game_dir: &Path,
-    dir: &Path,
+    src: &Path,
+    dst: &Path,
     out: &mut Vec<PathBuf>,
 ) -> Result<()> {
-    for entry in std::fs::read_dir(dir)
-        .with_context(|| format!("failed to read directory: {}", dir.display()))?
-    {
-        let entry = entry?;
-        let path = entry.path();
-        if path.is_dir() {
-            collect_relative_files(game_dir, &path, out)?;
-        } else if path.is_file() {
-            out.push(relative_to_game(game_dir, &path)?);
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
     std::fs::create_dir_all(dst).with_context(|| format!("failed to create {}", dst.display()))?;
     for entry in std::fs::read_dir(src)
         .with_context(|| format!("failed to read directory: {}", src.display()))?
@@ -266,11 +292,13 @@ pub(super) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
         let entry = entry?;
         let src_path = entry.path();
         let dst_path = dst.join(entry.file_name());
-        if src_path.is_dir() {
-            copy_dir_recursive(&src_path, &dst_path)?;
-        } else if src_path.is_file() {
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            copy_dir_recursive(game_dir, &src_path, &dst_path, out)?;
+        } else if file_type.is_file() {
             std::fs::copy(&src_path, &dst_path)
                 .with_context(|| format!("failed to copy {}", dst_path.display()))?;
+            out.push(relative_to_game(game_dir, &dst_path)?);
         }
     }
     Ok(())
@@ -281,7 +309,10 @@ pub(super) fn restore_dir_contents(src: &Path, dst: &Path) -> Result<()> {
         .with_context(|| format!("failed to read directory: {}", src.display()))?
     {
         let entry = entry?;
-        if entry.file_name() == "modde-optiscaler-backup.json" {
+        if matches!(
+            entry.file_name().to_str(),
+            Some("modde-optiscaler-backup.json" | "modde-optiscaler-settings.json")
+        ) {
             continue;
         }
         let src_path = entry.path();

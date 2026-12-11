@@ -57,7 +57,7 @@ fn stellar_blade_default_config_adds_default_profile_and_hardware_tuning() {
 
 #[test]
 fn games_without_optiscaler_profiles_keep_generic_defaults() {
-    let context = ToolGameContext::from_parts("skyrim-se", "Skyrim Special Edition", None, None);
+    let context = ToolGameContext::from_parts("starfield", "Starfield", None, None);
     let config = OptiScaler.default_config_for(Some(&context));
 
     assert_eq!(config.get_str("source_mode"), Some("goverlay_fgmod"));

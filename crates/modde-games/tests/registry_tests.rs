@@ -112,6 +112,7 @@ fn registry_contains_exactly_the_enabled_games() {
             &["fallout-new-vegas", "oblivion"][..],
         ),
         (cfg!(feature = "cyberpunk"), &["cyberpunk2077"][..]),
+        (cfg!(feature = "decima"), &["death-stranding-dc"][..]),
         (cfg!(feature = "ue4"), &["stellar-blade", "subnautica2"][..]),
         (cfg!(feature = "bg3"), &["baldurs-gate3"][..]),
         (cfg!(feature = "stardew"), &["stardew-valley"][..]),

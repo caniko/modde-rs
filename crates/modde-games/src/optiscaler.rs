@@ -19,7 +19,7 @@ pub use spec::{
 };
 
 /// One `OptiScaler` INI override expressed as a dotted section/key path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct OptiScalerIniOverride {
     pub key: &'static str,
     pub value: &'static str,
@@ -143,8 +143,8 @@ mod tests {
     #[test]
     fn unsupported_optiscaler_profiles_resolve_empty() {
         let _ = shared_data_dir();
-        assert_eq!(resolve_optiscaler_profiles("skyrim-se"), []);
-        assert!(default_optiscaler_profile("skyrim-se").is_none());
+        assert_eq!(resolve_optiscaler_profiles("starfield"), []);
+        assert!(default_optiscaler_profile("starfield").is_none());
     }
 
     #[test]
