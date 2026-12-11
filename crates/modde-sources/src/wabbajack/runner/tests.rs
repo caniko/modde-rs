@@ -252,7 +252,8 @@ async fn profile_redeploy_resolves_active_candidate_instead_of_legacy_staging() 
         std::fs::create_dir_all(candidate.join("mods/A")).unwrap();
         std::fs::write(candidate.join("mods/A").join(file), [key as u8]).unwrap();
         deployment::set_active_candidate(&legacy, game_id.clone(), Some(&game), package).unwrap();
-        deploy_mo2_to_game(&legacy, &game, false).await.unwrap();
+        let deployed = deploy_mo2_to_game(&legacy, &game, false).await.unwrap();
+        assert_eq!(deployed, candidate);
     }
     assert_eq!(std::fs::read(game.join("current.txt")).unwrap(), b"b");
     assert!(!game.join("old.txt").exists());

@@ -97,21 +97,22 @@ pub(super) async fn deploy_mo2_to_game_compatible(
     staging: &Path,
     game_dir: &Path,
     force: bool,
-) -> Result<()> {
+) -> Result<PathBuf> {
     if let Some((candidate, package)) = resolve_active_candidate(staging, game_dir)? {
         let game_dir = modde_core::library::normalized_path(&std::path::absolute(game_dir)?);
         let staging_root = staging.parent().context("missing Wabbajack staging root")?;
         let inventory = deployment_inventory_path(staging_root, &game_dir);
         deploy_mo2_to_game_tracked(&candidate, &game_dir, &package, &inventory).await?;
+        Ok(candidate)
     } else if staging.join("mods").is_dir() {
         deploy_legacy(staging, game_dir, force).await?;
+        Ok(staging.to_path_buf())
     } else {
         bail!(
             "no Wabbajack candidate or legacy mods directory for {}",
             staging.display()
-        );
+        )
     }
-    Ok(())
 }
 
 pub(in crate::wabbajack) fn deployment_inventory_path(

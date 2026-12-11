@@ -245,12 +245,18 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
             matches!(input.action, Action::Deploy | Action::Preview),
             "use Wabbajack install/update to change tracked Wabbajack deployments"
         );
-        if write {
-            modde_sources::wabbajack::runner::deploy_mo2_to_game(&package_staging, &install, false)
-                .await?;
+        let steam_launch_options = if write {
+            let deployed_staging = modde_sources::wabbajack::runner::deploy_mo2_to_game(
+                &package_staging,
+                &install,
+                false,
+            )
+            .await?;
             plugin
                 .post_deploy_at(&install, prefix)
                 .context("post-deployment hook failed after Wabbajack deploy")?;
+            let steam_launch_options =
+                configure_launcher_for_deploy(state, &profile, &install, &deployed_staging).await?;
             if run_patchers {
                 modde_games::patcher::run_enabled_pipeline(
                     &state.profiles,
@@ -262,9 +268,13 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
                 .await
                 .context("patcher pipeline failed")?;
             }
-        }
+            steam_launch_options
+        } else {
+            None
+        };
         return Ok(
-            json!({"dry_run": !write, "profile": profile.name, "staging": package_staging, "destination": install}),
+            json!({"dry_run": !write, "profile": profile.name, "staging": package_staging,
+                "destination": install, "steam_launch_options": steam_launch_options}),
         );
     }
     let scope = modde_core::library::installation_id(
@@ -492,20 +502,8 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
             plugin.deploy_to_install_at(&staging, &install, prefix)?;
             restore_alternate_links(&live_alternate, &alternate, &store, &alternate_state).await?;
             plugin.post_deploy_at(&install, prefix)?;
-            let launcher = modde_sources::wabbajack::runner::configure_wine_overrides(
-                &profile.game_id,
-                &install,
-                &staging,
-                Some(state.db()),
-            )
-            .await?;
-            if let Some(modde_games::launcher::WineOverrideReport::SteamInstruction {
-                override_value,
-            }) = launcher.wine_overrides
-            {
-                steam_launch_options =
-                    Some(format!("WINEDLLOVERRIDES=\"{override_value}\" %command%"));
-            }
+            steam_launch_options =
+                configure_launcher_for_deploy(state, &profile, &install, &staging).await?;
         }
         if run_patchers {
             modde_games::patcher::run_enabled_pipeline(
@@ -524,6 +522,27 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
         "changes": changes, "alternate_targets": alternate, "missing_mods": missing,
         "replaced_links": replaced, "steam_launch_options": steam_launch_options}),
     )
+}
+
+async fn configure_launcher_for_deploy(
+    state: &State,
+    profile: &Profile,
+    install: &Path,
+    staging: &Path,
+) -> Result<Option<String>> {
+    let launcher = modde_sources::wabbajack::runner::configure_wine_overrides(
+        &profile.game_id,
+        install,
+        staging,
+        Some(state.db()),
+    )
+    .await?;
+    Ok(match launcher.wine_overrides {
+        Some(modde_games::launcher::WineOverrideReport::SteamInstruction { override_value }) => {
+            Some(format!("WINEDLLOVERRIDES=\"{override_value}\" %command%"))
+        }
+        _ => None,
+    })
 }
 
 fn alternate_link(dest: &Path, store: &Path) -> Result<Option<PathBuf>> {
@@ -1246,6 +1265,68 @@ mod tests {
                         .unwrap()
                         .contains("value=\"Packaged\"")
                 );
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn wabbajack_deploy_returns_steam_options_for_staged_proxy_dll() {
+        let game_id = GameId::from("cyberpunk2077");
+        if modde_games::resolve_game_plugin(game_id.as_str()).is_none() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let steam = root.join("steamapps");
+        let game = steam.join("common/Cyberpunk 2077");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(
+            steam.join("appmanifest_1091500.acf"),
+            r#""AppState" { "installdir" "Cyberpunk 2077" }"#,
+        )
+        .unwrap();
+        let server = ModdeMcpServer::with_settings(
+            modde_core::settings::AppSettings::default(),
+            root.join("db.sqlite"),
+        )
+        .await
+        .unwrap();
+        let state = &server.state;
+        let mut profile =
+            super::super::profiles::new_profile(state, "fixture".into(), game_id.clone()).unwrap();
+        profile.source = ProfileSource::Wabbajack {
+            manifest_hash: "manifest".into(),
+        };
+        state.profiles.create(&profile).await.unwrap();
+
+        let dll = "bin/x64/version.dll";
+        let staged = root.join("staging/fixture/mods/Fixture").join(dll);
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::fs::write(staged, b"packaged proxy").unwrap();
+        for dry_run in [true, false] {
+            let result = deploy(
+                state,
+                DeployInput {
+                    action: Action::Deploy,
+                    game_id: Some(game_id.to_string()),
+                    profile: Some(profile.name.clone()),
+                    game_dir: Some(game.clone()),
+                    prefix: None,
+                    dry_run,
+                },
+            )
+            .await
+            .unwrap();
+            if dry_run {
+                assert!(result["steam_launch_options"].is_null());
+                assert!(!game.join(dll).exists());
+            } else {
+                assert_eq!(
+                    result["steam_launch_options"],
+                    r#"WINEDLLOVERRIDES="version=n,b" %command%"#,
+                );
+                assert_eq!(std::fs::read(game.join(dll)).unwrap(), b"packaged proxy");
             }
         }
     }

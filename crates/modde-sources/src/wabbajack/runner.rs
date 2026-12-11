@@ -464,7 +464,8 @@ fn is_mo2_name(name: &str) -> bool {
     Path::new(name).file_name() == Some(std::ffi::OsStr::new(name)) && !name.contains('\\')
 }
 
-pub async fn deploy_mo2_to_game(staging: &Path, game_dir: &Path, force: bool) -> Result<()> {
+/// Deploy the active package or legacy layout and return the staging directory used.
+pub async fn deploy_mo2_to_game(staging: &Path, game_dir: &Path, force: bool) -> Result<PathBuf> {
     deployment::deploy_mo2_to_game_compatible(staging, game_dir, force).await
 }
 
