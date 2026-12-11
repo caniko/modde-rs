@@ -127,9 +127,11 @@ pub(super) fn apply_for(
         applied.files.push(rel);
     }
 
-    if source_dir.join("D3D12_OptiScaler").is_dir() {
-        let dest = target_dir.join("D3D12_OptiScaler");
-        copy_dir_recursive(&source_dir.join("D3D12_OptiScaler"), &dest)?;
+    let d3d12_src =
+        modde_core::fs::case_match_path(&source_dir, Path::new(OPTISCALER_AGILITY_DIR))?;
+    if d3d12_src.is_dir() {
+        let dest = target_dir.join(OPTISCALER_AGILITY_DIR);
+        copy_dir_recursive(&d3d12_src, &dest)?;
         collect_relative_files(game_dir, &dest, &mut applied.files)?;
     }
 
@@ -267,12 +269,13 @@ pub(super) fn preview_apply_for(
         }
     }
 
-    let d3d12_src = source_dir.join("D3D12_OptiScaler");
+    let d3d12_src =
+        modde_core::fs::case_match_path(&source_dir, Path::new(OPTISCALER_AGILITY_DIR))?;
     if d3d12_src.is_dir() {
         preview_dir_recursive(
             game_dir,
             &d3d12_src,
-            &target_dir.join("D3D12_OptiScaler"),
+            &target_dir.join(OPTISCALER_AGILITY_DIR),
             &mut preview,
         )?;
     }

@@ -118,6 +118,54 @@ fn optiscaler_preview_reports_missing_selected_fsr4_variant_for_root_only_payloa
 }
 
 #[test]
+fn optiscaler_unified_sdk_keeps_agility_core_beside_bundled_upscalers() {
+    let source = tempfile::tempdir().expect("source");
+    let cache = tempfile::tempdir().expect("cache");
+    let game = tempfile::tempdir().expect("game");
+    let vk = "amd_fidelityfx_upscaler_vk.dll";
+    let upstream_core = "D3D12_Optiscaler/D3D12Core.dll";
+    let deployed_core = PathBuf::from(OPTISCALER_AGILITY_DIR).join("D3D12Core.dll");
+    std::fs::create_dir(source.path().join("D3D12_Optiscaler")).unwrap();
+    for (name, contents) in [
+        ("OptiScaler.dll", "proxy"),
+        ("OptiScaler.ini", "[FSR]\n"),
+        (FSR4_DLL_NAME, "dx12 payload"),
+        (vk, "vulkan payload"),
+        (upstream_core, "agility core"),
+    ] {
+        std::fs::write(source.path().join(name), contents).unwrap();
+    }
+    crate::tools::optiscaler::archive::copy_optiscaler_payload_flat(source.path(), cache.path())
+        .unwrap();
+
+    let mut config = OptiScaler.default_config();
+    config.set("source_mode", serde_json::json!("local_dir"));
+    config.set("local_source_dir", serde_json::json!(cache.path()));
+    config.set("copy_companion_files", serde_json::json!(true));
+    config.set("hardware_tuning", serde_json::json!("manual"));
+    config.set("fsr4_variant", serde_json::json!(FSR4_VARIANT_INT8_402));
+
+    let preview = OptiScaler
+        .preview_apply_for(game.path(), None, &config)
+        .unwrap();
+    assert!(preview.missing_inputs.is_empty(), "{preview:?}");
+    assert!(preview.changed_files.contains(&deployed_core));
+
+    OptiScaler.apply(game.path(), &config).unwrap();
+    for (path, contents) in [
+        (Path::new(FSR4_DLL_NAME), "dx12 payload"),
+        (Path::new(vk), "vulkan payload"),
+        (deployed_core.as_path(), "agility core"),
+    ] {
+        assert_eq!(
+            std::fs::read_to_string(game.path().join(path)).unwrap(),
+            contents
+        );
+    }
+    assert!(!game.path().join("D3D12Core.dll").exists());
+}
+
+#[test]
 fn optiscaler_missing_optipatcher_is_reported_in_preview() {
     let source = tempfile::tempdir().expect("source");
     let game = tempfile::tempdir().expect("game");

@@ -48,7 +48,7 @@ fn stellar_blade_default_config_adds_default_profile_and_hardware_tuning() {
     }
 
     // Release tag and ini overrides
-    assert_eq!(config.get_str("release_tag"), Some("official:v0.9.1"));
+    assert_eq!(config.get_str("release_tag"), Some("official:v0.9.5"));
     assert_eq!(
         config.settings.get("ini_overrides"),
         Some(&serde_json::json!({}))
@@ -240,7 +240,7 @@ fn selecting_community_profile_applies_all_community_settings() {
 
     assert_eq!(config.get_str("optiscaler_profile"), Some("community-dxgi"));
     assert_eq!(config.get_str("source_mode"), Some("github_release"));
-    assert_eq!(config.get_str("release_tag"), Some("official:v0.9.1"));
+    assert_eq!(config.get_str("release_tag"), Some("official:v0.9.5"));
     assert!(config.get_bool("enable_optipatcher"));
     assert_eq!(config.get_str("proxy_dll"), Some("dxgi.dll"));
     assert_eq!(
@@ -282,7 +282,7 @@ fn custom_profile_then_community_profile_overwrites_most_settings() {
     // Community profile settings overwrite profile-specified settings
     assert_eq!(config.get_str("optiscaler_profile"), Some("community-dxgi"));
     assert_eq!(config.get_str("source_mode"), Some("github_release"));
-    assert_eq!(config.get_str("release_tag"), Some("official:v0.9.1"));
+    assert_eq!(config.get_str("release_tag"), Some("official:v0.9.5"));
     assert_eq!(config.get_str("proxy_dll"), Some("dxgi.dll"));
     // dll_overrides not cleared by community profile (which has empty overrides)
     assert!(config.get_bool("copy_companion_files"));

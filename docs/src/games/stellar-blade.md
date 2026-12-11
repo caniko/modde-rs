@@ -200,9 +200,9 @@ layer, not by separate per-game GPU profiles.
 | Field | Value |
 | ----- | ----- |
 | Proxy DLL | `dxgi.dll` |
-| Source mode | Any OptiScaler source with `FSR4_INT8/` and `FSR4_LATEST/` payloads; GOverlay builds are recommended for FSR4 variant switching |
+| Source mode | Official OptiScaler v0.9.5 by default. Use a GOverlay build with `FSR4_INT8/` and `FSR4_LATEST/` to switch between those separate payloads. |
 | Tested OptiScaler version | `0.9` |
-| FSR4 variant | selected by `hardware_tuning=auto` |
+| FSR4 variant | OptiScaler selects the hardware model for the official build; `hardware_tuning=auto` selects a payload for split GOverlay builds. |
 | `emulate_fp8` | selected by `hardware_tuning=auto` |
 | OptiPatcher | enabled |
 | `spoof_dlss` | `false` |

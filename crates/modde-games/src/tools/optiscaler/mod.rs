@@ -88,6 +88,7 @@ pub const FSR4_VARIANT_INT8_402: &str = "int8_402";
 const FSR4_DLL_NAME: &str = "amd_fidelityfx_upscaler_dx12.dll";
 const FSR4_LATEST_DIR: &str = "FSR4_LATEST";
 const FSR4_INT8_DIR: &str = "FSR4_INT8";
+const OPTISCALER_AGILITY_DIR: &str = "D3D12_OptiScaler";
 const OPTIPATCHER_REPO: &str = "optiscaler/OptiPatcher";
 const OPTIPATCHER_ASSET: &str = "OptiPatcher.asi";
 const FP8_EMULATION_ENV_KEY: &str = "DXIL_SPIRV_CONFIG";
@@ -118,7 +119,7 @@ pub const OPTISCALER_COMPANION_FILES: &[&str] = &[
     "nvngx_dlss.dll",
 ];
 
-pub const OPTISCALER_COMPANION_DIRS: &[&str] = &["D3D12_OptiScaler", "plugins"];
+pub const OPTISCALER_COMPANION_DIRS: &[&str] = &[OPTISCALER_AGILITY_DIR, "plugins"];
 
 /// DLLs that fgmod deletes at launch time. If any of these are deployed by
 /// mods or by `OptiScaler` itself, the launch wrapper must restore them.

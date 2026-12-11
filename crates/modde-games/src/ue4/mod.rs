@@ -181,7 +181,7 @@ pub(crate) const STELLAR_BLADE_OPTISCALER_PROFILES: &[OptiScalerProfile] = &[Opt
     source_mode: Some("github_release"),
     goverlay_channel: None,
     proxy_dll: "dxgi.dll",
-    release_tag: Some("official:v0.9.1"),
+    release_tag: Some("official:v0.9.5"),
     release_asset: None,
     wine_dll_overrides: &[],
     copy_companion_files: true,
