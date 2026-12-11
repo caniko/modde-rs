@@ -722,7 +722,7 @@ fn check_live_projection(
     let top_level = game_id == "cyberpunk2077";
     let mut remaining: HashSet<&Path> = files
         .keys()
-        .map(|path| Path::new(path))
+        .map(Path::new)
         .filter_map(|path| {
             if top_level {
                 path.iter().next().map(Path::new)

@@ -241,34 +241,31 @@ async fn collection(state: &State, input: CollectionInput) -> Result<Value> {
             .data_dir
             .join("collection-installs")
             .join(format!("{id}.json"));
-        let install = match read_collection_install(&destination, &receipt)? {
-            Some(install) => install,
-            None => {
-                let file = api
-                    .get_mod_files(domain, mod_id)
-                    .await?
-                    .files
-                    .into_iter()
-                    .find(|f| f.file_id == file_id)
-                    .context("collection file not found")?;
-                let filename = modde_core::fs::safe_file_name(&file.file_name)
-                    .context("invalid archive file name")?;
-                let url =
-                    cdn::generate_download_link(&client, &key, domain, mod_id, file_id).await?;
-                let tmp = tempfile::tempdir()?;
-                let archive = tmp.path().join(filename);
-                super::mods::download(&client, &url, &archive).await?;
-                let game = collection.profile.game_id.clone();
-                let (install, held_guard) = tokio::task::spawn_blocking(move || {
-                    let _tmp = tmp;
-                    let install =
-                        stage_collection_archive(&game, &archive, &destination, &receipt)?;
-                    Ok::<_, anyhow::Error>((install, guard))
-                })
-                .await??;
-                guard = held_guard;
-                install
-            }
+        let install = if let Some(install) = read_collection_install(&destination, &receipt)? {
+            install
+        } else {
+            let file = api
+                .get_mod_files(domain, mod_id)
+                .await?
+                .files
+                .into_iter()
+                .find(|f| f.file_id == file_id)
+                .context("collection file not found")?;
+            let filename = modde_core::fs::safe_file_name(&file.file_name)
+                .context("invalid archive file name")?;
+            let url = cdn::generate_download_link(&client, &key, domain, mod_id, file_id).await?;
+            let tmp = tempfile::tempdir()?;
+            let archive = tmp.path().join(filename);
+            super::mods::download(&client, &url, &archive).await?;
+            let game = collection.profile.game_id.clone();
+            let (install, held_guard) = tokio::task::spawn_blocking(move || {
+                let _tmp = tmp;
+                let install = stage_collection_archive(&game, &archive, &destination, &receipt)?;
+                Ok::<_, anyhow::Error>((install, guard))
+            })
+            .await??;
+            guard = held_guard;
+            install
         };
         collection.add(
             EnabledMod {
