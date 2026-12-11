@@ -84,6 +84,10 @@ struct InstallInput {
     profile: Option<String>,
     installed_package: Option<PathBuf>,
     installed_game_version: Option<String>,
+    /// Package SHA-256 returned by the plan. Required to apply a local package.
+    expected_package_sha256: Option<String>,
+    /// Trusted package XXH64 in Wabbajack's base64 format for multipart authored-file downloads.
+    expected_authored_package_xxhash64_b64: Option<String>,
     #[serde(default)]
     no_deploy: bool,
     #[serde(default = "dry_run_default")]
@@ -281,6 +285,10 @@ async fn import(state: &State, input: ImportInput) -> Result<Value> {
 
 async fn install(state: std::sync::Arc<State>, input: InstallInput) -> Result<Value> {
     let apply = matches!(input.action, InstallAction::Apply) && !input.dry_run;
+    ensure!(
+        !apply || input.manifest.is_none() || input.expected_package_sha256.is_some(),
+        "applying a local Wabbajack package requires the expected_package_sha256 from its plan"
+    );
     let _guard = state.mutation(apply).await?;
     if apply || input.machine_id.is_some() || input.authored_file.is_some() {
         state.production_paths()?;
@@ -299,10 +307,19 @@ async fn install(state: std::sync::Arc<State>, input: InstallInput) -> Result<Va
                 .find(|row| row.title.eq_ignore_ascii_case(&filename))
                 .context("filename not found in the Wabbajack authored-files catalogue")?;
             let scratch = tempfile::tempdir()?;
-            let package = modde_sources::wabbajack::catalog::download_wabbajack_file(
+            let expected = input
+                .expected_authored_package_xxhash64_b64
+                .as_deref()
+                .map(|hash| {
+                    modde_core::manifest::wabbajack::parse_b64_hash(hash)
+                        .context("invalid expected authored package XXH64")
+                })
+                .transpose()?;
+            let package = modde_sources::wabbajack::catalog::download_wabbajack_file_verified(
                 &client,
                 &row.download_url,
                 scratch.path(),
+                expected,
             )
             .await?;
             let (manifest, _, digests) = read_wabbajack_package(&package)?;
@@ -366,6 +383,13 @@ async fn install(state: std::sync::Arc<State>, input: InstallInput) -> Result<Va
         },
     )
     .await?;
+    ensure!(
+        input
+            .expected_package_sha256
+            .as_ref()
+            .is_none_or(|digest| *digest == plan.package.package_sha256),
+        "Wabbajack package SHA-256 does not match the approved plan"
+    );
     if !apply {
         return encode(plan);
     }
@@ -377,6 +401,7 @@ async fn install(state: std::sync::Arc<State>, input: InstallInput) -> Result<Va
     let options = WabbajackInstallOptions {
         db: Some(state.db().clone()),
         path: plan.package_path,
+        expected_package_sha256: Some(plan.package.package_sha256),
         profile_name: Some(installed.profile_name),
         game_dir,
         force: false,

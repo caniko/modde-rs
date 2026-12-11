@@ -20,7 +20,7 @@ use super::installer::archive_path;
 use super::readiness::{
     WabbajackReadinessOptions, WabbajackReadinessReport, assess_manifest_readiness,
 };
-use super::runner::{deployment_inventory_path, inspect_live_deployment};
+use super::runner::{deployment_has_pending, deployment_inventory_path, inspect_live_deployment};
 
 #[derive(Debug, Clone)]
 pub struct WabbajackInstalledProfile {
@@ -153,6 +153,7 @@ struct Package {
     manifest: WabbajackManifest,
     metadata: PackageMetadata,
     digests: WabbajackPackageDigests,
+    has_installed_receipt: bool,
 }
 
 async fn inspect_package(path: PathBuf) -> Result<Package> {
@@ -164,6 +165,7 @@ async fn inspect_package(path: PathBuf) -> Result<Package> {
             manifest,
             metadata,
             digests,
+            has_installed_receipt: false,
         })
     })
     .await?
@@ -223,7 +225,7 @@ async fn installed_package(profile: &WabbajackInstalledProfile) -> Result<Option
     if !path.try_exists()? {
         return Ok(None);
     }
-    let package = inspect_package(path).await?;
+    let mut package = inspect_package(path).await?;
     ensure!(
         package.digests.manifest_id == profile.manifest_hash,
         "cached Wabbajack package does not match the installed manifest lock"
@@ -233,6 +235,7 @@ async fn installed_package(profile: &WabbajackInstalledProfile) -> Result<Option
             known.package_sha256 == package.digests.package_sha256,
             "cached Wabbajack package does not match the installed package SHA-256"
         );
+        package.has_installed_receipt = true;
     }
     Ok(Some(package))
 }
@@ -299,6 +302,12 @@ fn compare_gallery(
     if installed.is_none() {
         warnings.push("Installed package unavailable; cannot compare installed content or use title/author to confirm lineage.".into());
     }
+    if installed
+        .as_ref()
+        .is_none_or(|pkg| !pkg.has_installed_receipt)
+    {
+        warnings.push("No verified installed-byte receipt; legacy manifest IDs cannot distinguish same-version republishes.".into());
+    }
     let best = ranked.first().map(|&(_, row)| row);
     let ambiguous = ranked.first().is_some_and(|(rank, top)| {
         ranked
@@ -327,6 +336,7 @@ fn compare_gallery(
         });
         let hash_matches = installed
             .as_ref()
+            .filter(|pkg| pkg.has_installed_receipt)
             .and_then(|pkg| parse_b64_hash(&pkg.digests.package_xxhash64_b64))
             .zip(row.package_hash)
             .map(|(old, target)| old == target);
@@ -626,12 +636,16 @@ pub async fn plan_wabbajack_update(
         if game_dir.try_exists()? {
             let game_dir = tokio::fs::canonicalize(game_dir).await?;
             let inventory = deployment_inventory_path(&options.staging_root, &game_dir);
-            let drift = inspect_live_deployment(&game_dir, &inventory).await?;
-            if !drift.tracked {
-                warnings.push("No deployment inventory for the live game; cannot attribute existing files to Wabbajack.".into());
-            }
-            if drift.modified != 0 || drift.missing != 0 || drift.unowned != 0 {
-                warnings.push(format!("Live game contains {} modified, {} missing and {} unowned file(s) relative to Wabbajack's last deployment; unowned files can include base-game files.", drift.modified, drift.missing, drift.unowned));
+            if deployment_has_pending(&inventory)? {
+                warnings.push("An interrupted Wabbajack deployment will be recovered when deployment resumes.".into());
+            } else {
+                let drift = inspect_live_deployment(&game_dir, &inventory).await?;
+                if !drift.tracked {
+                    warnings.push("No deployment inventory for the live game; cannot attribute existing files to Wabbajack.".into());
+                }
+                if drift.modified != 0 || drift.missing != 0 || drift.unowned != 0 {
+                    warnings.push(format!("Live game contains {} modified, {} missing and {} unowned file(s) relative to Wabbajack's last deployment; unowned files can include base-game files.", drift.modified, drift.missing, drift.unowned));
+                }
             }
         } else {
             warnings.push(format!(

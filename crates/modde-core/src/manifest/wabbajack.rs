@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::io::{BufRead, BufReader, Read as _, Seek as _, Write as _};
+use std::io::{BufRead, BufReader, Read, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -166,8 +166,18 @@ fn read_modlist_entry(reader: impl std::io::BufRead + std::io::Seek) -> anyhow::
     } else {
         "modlist.json"
     };
+    read_bounded_modlist(zip.by_name(name)?, MAX_MODLIST_JSON_BYTES)
+}
+
+const MAX_MODLIST_JSON_BYTES: u64 = 128 * 1024 * 1024;
+
+fn read_bounded_modlist(reader: impl Read, max_bytes: u64) -> anyhow::Result<Vec<u8>> {
     let mut json = Vec::new();
-    zip.by_name(name)?.read_to_end(&mut json)?;
+    reader.take(max_bytes + 1).read_to_end(&mut json)?;
+    anyhow::ensure!(
+        json.len() as u64 <= max_bytes,
+        "Wabbajack modlist JSON exceeds the {max_bytes}-byte size limit"
+    );
     Ok(json)
 }
 
@@ -252,9 +262,6 @@ fn cache_package_at(
     digests: &WabbajackPackageDigests,
     dest: PathBuf,
 ) -> anyhow::Result<PathBuf> {
-    if source == dest {
-        return Ok(dest);
-    }
     if let Ok(existing) = std::fs::File::open(&dest) {
         let mut sha = Sha256::new();
         consume_package_bytes(BufReader::new(existing), |chunk| {
@@ -265,6 +272,11 @@ fn cache_package_at(
             return Ok(dest);
         }
     }
+    anyhow::ensure!(
+        source != dest,
+        "Wabbajack digest cache file is missing or has mismatched bytes: {}",
+        dest.display()
+    );
     let mut random = [0; 16];
     getrandom::fill(&mut random).map_err(|error| anyhow::anyhow!("random filename: {error}"))?;
     let temporary = dest.with_extension(format!("{:032x}.tmp", u128::from_le_bytes(random)));

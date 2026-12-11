@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
@@ -10,8 +10,12 @@ use modde_core::resolver::GameId;
 use serde::{Deserialize, Serialize};
 
 use super::mo2_enabled_mods;
-use crate::wabbajack::staging::{StagingStore, is_compressed_path, logical_path_from_compressed};
+use crate::wabbajack::staging::{
+    StagingStore, decode_file_to, is_compressed_path, logical_path_from_compressed,
+};
 use crate::wabbajack::update::candidate_staging_path;
+
+mod journal;
 
 #[derive(Serialize, Deserialize)]
 struct ActiveCandidate {
@@ -54,8 +58,7 @@ pub(super) async fn deploy_mo2_to_game_compatible(
 ) -> Result<()> {
     let aliases: Option<Vec<ActiveCandidate>> = read_json(&aliases_path(staging))?;
     if let Some(aliases) = aliases {
-        tokio::fs::create_dir_all(game_dir).await?;
-        let game_dir = tokio::fs::canonicalize(game_dir).await?;
+        let game_dir = modde_core::library::normalized_path(&std::path::absolute(game_dir)?);
         let mut matches = aliases
             .iter()
             .filter(|entry| entry.game_dir.as_deref() == Some(&game_dir));
@@ -89,6 +92,11 @@ pub(super) async fn deploy_mo2_to_game_compatible(
         deploy_mo2_to_game_tracked(&candidate, &game_dir, &entry.package, &inventory).await?;
     } else if staging.join("mods").is_dir() {
         deploy_legacy(staging, game_dir, force).await?;
+    } else {
+        bail!(
+            "no Wabbajack candidate or legacy mods directory for {}",
+            staging.display()
+        );
     }
     Ok(())
 }
@@ -174,18 +182,33 @@ pub struct DeploymentDrift {
     pub unowned: usize,
 }
 
+pub(in crate::wabbajack) fn deployment_has_pending(inventory_path: &Path) -> Result<bool> {
+    Ok(journal::path(inventory_path).try_exists()?)
+}
+
 pub(in crate::wabbajack) async fn inspect_live_deployment(
     game_dir: &Path,
     inventory_path: &Path,
 ) -> Result<DeploymentDrift> {
+    ensure!(
+        !deployment_has_pending(inventory_path)?,
+        "Wabbajack deployment is incomplete; retry it before verification"
+    );
     let previous = prior_inventory(inventory_path, game_dir)?;
+    inspect_inventory(game_dir, previous.as_ref()).await
+}
+
+async fn inspect_inventory(
+    game_dir: &Path,
+    previous: Option<&WabbajackDeploymentInventory>,
+) -> Result<DeploymentDrift> {
     let mut drift = DeploymentDrift {
         tracked: previous.is_some(),
         modified: 0,
         missing: 0,
         unowned: 0,
     };
-    if let Some(previous) = &previous {
+    if let Some(previous) = previous {
         for (path, hash) in &previous.files {
             match live_file(game_dir, path).await? {
                 LiveFile::Absent => drift.missing += 1,
@@ -204,7 +227,7 @@ pub(in crate::wabbajack) async fn inspect_live_deployment(
             let path = entry.path();
             if entry.file_type().await?.is_dir() {
                 dirs.push(path);
-            } else if !previous.as_ref().is_some_and(|p| {
+            } else if !previous.is_some_and(|p| {
                 p.files.contains_key(
                     path.strip_prefix(game_dir)
                         .expect("walk is rooted in game dir"),
@@ -221,10 +244,29 @@ pub(in crate::wabbajack) async fn inspect_live_deployment(
 pub async fn verify_wabbajack_deployment(
     staging_root: &Path,
     game_dir: &Path,
+    game_id: &GameId,
+    profile_name: &str,
+    manifest_hash: &str,
 ) -> Result<DeploymentDrift> {
     let game_dir = tokio::fs::canonicalize(game_dir).await?;
     let inventory = deployment_inventory_path(staging_root, &game_dir);
-    inspect_live_deployment(&game_dir, &inventory).await
+    ensure!(
+        !deployment_has_pending(&inventory)?,
+        "Wabbajack deployment is incomplete; retry it before verification"
+    );
+    let active = prior_inventory(&inventory, &game_dir)?;
+    if let Some(active) = &active {
+        let receipt =
+            crate::wabbajack::update::profile_package_receipt(staging_root, game_id, profile_name);
+        let expected: WabbajackPackageDigests = read_json(&receipt)?
+            .context("selected Wabbajack profile has no installed-package receipt")?;
+        ensure!(
+            expected.manifest_id == manifest_hash
+                && expected.package_sha256 == active.package.package_sha256,
+            "live Wabbajack deployment does not match the selected profile's package"
+        );
+    }
+    inspect_inventory(&game_dir, active.as_ref()).await
 }
 
 /// Deploy MO2's winning files and replace the ownership inventory on success.
@@ -236,10 +278,13 @@ pub async fn deploy_mo2_to_game_tracked(
     package: &WabbajackPackageDigests,
     inventory_path: &Path,
 ) -> Result<WabbajackDeploymentInventory> {
-    let mut files = deployable_files(staging).await?;
+    let files = deployable_files(staging).await?;
     tokio::fs::create_dir_all(game_dir).await?;
     let game_dir = tokio::fs::canonicalize(game_dir).await?;
     let _lock = lock_file(&inventory_path.with_extension("lock"))?;
+    if let Some(pending) = read_json::<journal::Pending>(&journal::path(inventory_path))? {
+        pending.finish(&game_dir, inventory_path).await?;
+    }
     let previous = prior_inventory(inventory_path, &game_dir)?;
     let mut previous_by_key = HashMap::new();
     if let Some(previous) = &previous {
@@ -254,72 +299,92 @@ pub async fn deploy_mo2_to_game_tracked(
         }
     }
 
-    for file in &mut files {
-        let key = windows_key(&file.relative);
-        let owned = previous_by_key.remove(&key);
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".modde-deploy-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let scratch = builder.tempdir_in(&game_dir)?;
+    let mut changes = Vec::new();
+    for mut file in files {
+        let owned = previous_by_key.remove(&windows_key(&file.relative));
         if let Some((relative, _)) = owned {
             // Avoid leaving two files on disk after a case-only rename.
             file.relative.clone_from(relative);
         }
-        match live_file(&game_dir, &file.relative).await? {
-            LiveFile::Absent => {}
+        let relative = file.relative;
+        let dest = game_dir.join(&relative);
+        let live_hash = match live_file(&game_dir, &relative).await? {
+            LiveFile::Absent => None,
+            LiveFile::Regular => Some(hash_file_sha256(&dest).await?),
             LiveFile::Conflict => bail!(
                 "cannot deploy through a symlink or non-file: {}",
-                file.relative.display()
+                dest.display()
             ),
-            LiveFile::Regular if previous.is_some() => {
-                let (_, hash) = owned.with_context(|| {
-                    format!(
-                        "would overwrite unowned game file {}",
-                        file.relative.display()
-                    )
-                })?;
-                ensure!(
-                    hash_file_sha256(&game_dir.join(&file.relative)).await? == *hash,
-                    "would overwrite modified game file {}",
-                    file.relative.display()
-                );
-            }
-            LiveFile::Regular => {}
+        };
+        let expected_old = owned.map(|(_, hash)| hash.as_str());
+        if let (Some(actual), Some(expected)) = (&live_hash, expected_old) {
+            ensure!(
+                actual == expected,
+                "would overwrite modified game file {}",
+                relative.display()
+            );
         }
-    }
 
-    let store = StagingStore::new(staging);
-    let mut written = BTreeMap::new();
-    for file in files {
-        let dest = game_dir.join(&file.relative);
-        let parent = dest.parent().context("deployed path has no parent")?;
-        tokio::fs::create_dir_all(parent).await?;
-        let temp = tempfile::NamedTempFile::new_in(parent)?.into_temp_path();
-        if let Some(logical) = &file.logical {
-            store.materialize_logical_file(logical, &temp).await?;
+        let staged = journal::prepared(scratch.path(), changes.len());
+        if file.logical.is_some() {
+            let source = file.source;
+            let output = staged.clone();
+            tokio::task::spawn_blocking(move || decode_file_to(&source, &output)).await??;
         } else {
-            // No hardlinks into immutable candidate staging: editing the live
-            // file must not change the bytes a future deploy would read.
-            tokio::fs::copy(&file.source, &temp).await?;
+            tokio::fs::copy(&file.source, &staged).await?;
         }
-        let hash = hash_file_sha256(&temp).await?;
-        temp.persist(&dest)?;
-        written.insert(file.relative, hash);
-    }
-
-    for (relative, hash) in previous_by_key.into_values() {
-        let path = game_dir.join(relative);
-        if live_file(&game_dir, relative).await? == LiveFile::Regular
-            && hash_file_sha256(&path).await? == *hash
+        let hash = hash_file_sha256(&staged).await?;
+        if expected_old.is_none()
+            && let Some(actual) = &live_hash
         {
-            tokio::fs::remove_file(&path).await?;
-        } else {
-            tracing::debug!(path = %path.display(), "obsolete Wabbajack file absent or modified; leaving game directory untouched");
+            ensure!(
+                *actual == hash,
+                "would overwrite unowned game file {}",
+                relative.display()
+            );
+            // Matching bytes do not convey ownership.
+            tokio::fs::remove_file(staged).await?;
+            continue;
         }
+        tokio::fs::File::open(&staged).await?.sync_all().await?;
+        changes.push(journal::Change {
+            relative,
+            old: live_hash,
+            new: Some(hash),
+        });
     }
-    let inventory = WabbajackDeploymentInventory {
-        game_dir,
+    for (relative, hash) in previous_by_key.into_values() {
+        changes.push(journal::Change {
+            relative: relative.clone(),
+            old: Some(hash.clone()),
+            new: None,
+        });
+    }
+    let pending = journal::Pending {
+        game_dir: game_dir.clone(),
+        scratch: scratch
+            .path()
+            .file_name()
+            .context("missing deployment scratch name")?
+            .into(),
         package: package.clone(),
-        files: written,
+        changes,
     };
-    atomic_json(inventory_path, &inventory)?;
-    Ok(inventory)
+    journal::sync_dir(scratch.path())?;
+    journal::sync_dir(&game_dir)?;
+    // Keep recovery data on any error after attempting to publish the WAL:
+    // atomic_json can fail on the directory sync after the rename succeeded.
+    let _scratch_path = scratch.keep();
+    atomic_json(&journal::path(inventory_path), &pending)?;
+    pending.finish(&game_dir, inventory_path).await
 }
 
 struct DeployableFile {
@@ -338,16 +403,19 @@ async fn deployable_files(staging: &Path) -> Result<Vec<DeployableFile>> {
         tokio::fs::symlink_metadata(&mods).await?.is_dir(),
         "invalid staging mods directory"
     );
-    let mod_paths: Vec<PathBuf> = if let Some(order) = mo2_enabled_mods(staging) {
+    let mod_paths: Vec<PathBuf> = if let Some(order) = mo2_enabled_mods(staging)? {
         let mut result = Vec::new();
         for name in order {
             let path = mods.join(name);
-            if tokio::fs::symlink_metadata(&path)
-                .await
-                .is_ok_and(|meta| meta.is_dir())
-            {
-                result.push(path);
-            }
+            ensure!(
+                tokio::fs::symlink_metadata(&path)
+                    .await
+                    .with_context(|| format!("open enabled MO2 mod directory {}", path.display()))?
+                    .is_dir(),
+                "enabled MO2 mod is not a directory: {}",
+                path.display()
+            );
+            result.push(path);
         }
         result
     } else {
@@ -366,7 +434,9 @@ async fn deployable_files(staging: &Path) -> Result<Vec<DeployableFile>> {
     for mod_path in mod_paths {
         let mut stack = vec![mod_path.clone()];
         while let Some(dir) = stack.pop() {
-            let mut entries = tokio::fs::read_dir(&dir).await?;
+            let mut entries = tokio::fs::read_dir(&dir)
+                .await
+                .with_context(|| format!("read enabled MO2 mod directory {}", dir.display()))?;
             while let Some(entry) = entries.next_entry().await? {
                 let kind = entry.file_type().await?;
                 let source = entry.path();
@@ -413,6 +483,17 @@ async fn deployable_files(staging: &Path) -> Result<Vec<DeployableFile>> {
                 });
             }
         }
+    }
+    for file in &files {
+        ensure!(
+            !file
+                .relative
+                .ancestors()
+                .skip(1)
+                .any(|ancestor| claimed.contains(&windows_key(ancestor))),
+            "conflicting file and directory in MO2 staging: {}",
+            file.relative.display()
+        );
     }
     Ok(files)
 }

@@ -307,3 +307,33 @@ fn optiscaler_7z_scratch_dir_is_removed_on_failure_and_success() {
     assert!(dest.join("OptiScaler.dll").exists());
     assert_eq!(leftovers(), 0);
 }
+
+#[test]
+fn optiscaler_apply_refuses_a_foreign_selected_proxy_before_removing_other_files() {
+    let source = tempfile::tempdir().unwrap();
+    let game = tempfile::tempdir().unwrap();
+    std::fs::write(source.path().join("OptiScaler.dll"), b"new OptiScaler").unwrap();
+    let proxy = game.path().join("DXGI.DLL");
+    let stale = game.path().join("d3d12.dll");
+    std::fs::write(&proxy, b"foreign graphics shim").unwrap();
+    std::fs::write(&stale, b"old OptiScaler").unwrap();
+    let mut config = OptiScaler.default_config();
+    config.set("source_mode", serde_json::json!("local_dir"));
+    config.set("local_source_dir", serde_json::json!(source.path()));
+    config.set("proxy_dll", serde_json::json!("dxgi.dll"));
+
+    let error = OptiScaler.apply(game.path(), &config).unwrap_err();
+    assert!(error.to_string().contains("unowned OptiScaler proxy"));
+    assert_eq!(std::fs::read(&proxy).unwrap(), b"foreign graphics shim");
+    assert_eq!(std::fs::read(&stale).unwrap(), b"old OptiScaler");
+
+    let manifest = managed_manifest_json(
+        game.path(),
+        &AppliedFiles {
+            files: vec!["DXGI.DLL".into()],
+        },
+    );
+    config.set("managed_manifest", manifest);
+    super::super::apply::apply_payload(game.path(), None, &config, false).unwrap();
+    assert_eq!(std::fs::read(proxy).unwrap(), b"new OptiScaler");
+}

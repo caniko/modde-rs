@@ -30,6 +30,7 @@ pub struct ModdeMcpServer {
 struct State {
     profiles: ProfileManager,
     settings: Mutex<AppSettings>,
+    config_path: Option<PathBuf>,
     mutations: Arc<Mutex<()>>,
     data_dir: PathBuf,
     db_path: Option<PathBuf>,
@@ -79,6 +80,7 @@ impl ModdeMcpServer {
             state: Arc::new(State {
                 profiles: ProfileManager::with_db(db),
                 settings: Mutex::new(settings),
+                config_path: (!isolated).then(AppSettings::config_path),
                 mutations: Arc::default(),
                 data_dir,
                 db_path,

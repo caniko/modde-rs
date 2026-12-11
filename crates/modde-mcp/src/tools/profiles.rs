@@ -135,7 +135,7 @@ async fn profile(state: &State, input: ProfileInput) -> Result<Value> {
                 }
             }
             let mut settings = state.settings.lock().await;
-            let mut next = settings.clone();
+            let (_file_lock, mut next) = super::system::settings_for_patch(state, &settings, true)?;
             next.selected_game = Some(profile.game_id.to_string());
             super::system::save_settings(state, &next)?;
             *settings = next;

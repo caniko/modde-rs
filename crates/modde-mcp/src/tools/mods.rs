@@ -425,7 +425,7 @@ async fn install(state: &State, input: InstallInput) -> Result<Value> {
                 );
             }
             let info = api.get_mod(domain, id).await?;
-            entry.mod_id = format!("{domain}_{id}_{}", file.file_id);
+            entry.mod_id = nexus_artifact_id(domain, id, file.file_id, NexusArtifact::Processed);
             entry.display_name = Some(info.name);
             entry.version = file.version.clone().or(Some(info.version));
             entry.nexus_mod_id = Some(id);
@@ -460,6 +460,25 @@ async fn install(state: &State, input: InstallInput) -> Result<Value> {
         state.profiles.update(&profile).await?;
     }
     Ok(json!({"dry_run": dry_run, "profile": profile.name, "mod": entry, "plan": plan}))
+}
+
+pub(super) enum NexusArtifact {
+    Processed,
+    CollectionRaw,
+}
+
+pub(super) fn nexus_artifact_id(
+    domain: &str,
+    mod_id: NexusModId,
+    file_id: NexusFileId,
+    variant: NexusArtifact,
+) -> String {
+    // Neither variant may reuse the old, ambiguous cache namespace.
+    let prefix = match variant {
+        NexusArtifact::Processed => "nexus-processed",
+        NexusArtifact::CollectionRaw => "nexus-collection-raw",
+    };
+    format!("{prefix}_{domain}_{mod_id}_{file_id}")
 }
 
 fn stage(
@@ -584,7 +603,12 @@ async fn updates(state: &State, input: UpdatesInput) -> Result<Value> {
     )
     .await?;
     let mut entry = old.clone();
-    entry.mod_id = format!("{domain}_{}_{}", update.nexus_mod_id, f.file_id);
+    entry.mod_id = nexus_artifact_id(
+        &domain,
+        update.nexus_mod_id,
+        f.file_id,
+        NexusArtifact::Processed,
+    );
 
     entry.nexus_file_id = Some(f.file_id);
     entry.version = f.version;
@@ -611,4 +635,52 @@ async fn updates(state: &State, input: UpdatesInput) -> Result<Value> {
     profile.mods[index] = entry.clone();
     state.profiles.update(&profile).await?;
     Ok(json!({"applied": true, "mod": entry}))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn processed_install_ignores_raw_collection_and_ambiguous_legacy_cache() {
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("mod.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        zip.start_file("Wrapper/mod.dll", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"mod data").unwrap();
+        zip.finish().unwrap();
+        let store = temp.path().join("store");
+        let game = GameId::from("unknown-game");
+        let (mod_id, file_id) = (NexusModId::from(1), NexusFileId::from(2));
+        let raw = store.join(nexus_artifact_id(
+            "test",
+            mod_id,
+            file_id,
+            NexusArtifact::CollectionRaw,
+        ));
+        super::super::nexus::stage_collection_archive(&store, &archive, &raw)
+            .await
+            .unwrap();
+        let legacy = store.join("test_1_2");
+        std::fs::create_dir(&legacy).unwrap();
+        std::fs::write(legacy.join("mod.dll"), b"legacy raw bytes").unwrap();
+        let entry = EnabledMod {
+            mod_id: nexus_artifact_id("test", mod_id, file_id, NexusArtifact::Processed),
+            ..EnabledMod::default()
+        };
+        let (entry, _) = stage(&store, &game, entry, &archive, None, false).unwrap();
+        let processed = store.join(entry.mod_id);
+        assert_eq!(
+            std::fs::read(processed.join("__dll_overlay__/mod.dll")).unwrap(),
+            b"mod data"
+        );
+        assert!(!processed.join("Wrapper").exists());
+        assert_eq!(
+            std::fs::read(raw.join("Wrapper/mod.dll")).unwrap(),
+            b"mod data"
+        );
+    }
 }

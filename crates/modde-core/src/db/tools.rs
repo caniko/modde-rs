@@ -4,6 +4,11 @@
 use super::rows::*;
 use super::*;
 
+const DELETE_APPLIED: &str = "DELETE FROM tool_applied_files WHERE game_id = ? AND tool_id = ?";
+const INSERT_APPLIED: &str = "INSERT INTO tool_applied_files (game_id, tool_id, rel_path)
+    VALUES (?, ?, ?)
+    ON CONFLICT(game_id, tool_id, rel_path) DO NOTHING";
+
 impl ModdeDb {
     pub async fn save_tool_config(
         &self,
@@ -25,7 +30,48 @@ impl ModdeDb {
         settings_json: &str,
         reason: &str,
     ) -> Result<()> {
-        let parent_node_id = self.current_tool_setting_node_id(game_id, tool_id).await?;
+        self.save_tool_state(game_id, tool_id, enabled, settings_json, reason, None)
+            .await
+    }
+
+    /// Replace the tool settings and complete ownership list in one transaction.
+    pub async fn replace_tool_state(
+        &self,
+        game_id: &GameId,
+        tool_id: &str,
+        enabled: bool,
+        settings_json: &str,
+        reason: &str,
+        files: &[String],
+    ) -> Result<()> {
+        self.save_tool_state(
+            game_id,
+            tool_id,
+            enabled,
+            settings_json,
+            reason,
+            Some(files),
+        )
+        .await
+    }
+
+    async fn save_tool_state(
+        &self,
+        game_id: &GameId,
+        tool_id: &str,
+        enabled: bool,
+        settings_json: &str,
+        reason: &str,
+        files: Option<&[String]>,
+    ) -> Result<()> {
+        let mut tx = self.db.begin().await?;
+        let parent_node_id = tx
+            .fetch_one(
+                "SELECT (SELECT current_node_id FROM game_tools WHERE game_id = ? AND tool_id = ?)",
+                &vals![game_id, tool_id],
+                |r| r.opt_string(0),
+            )
+            .await?;
         let node_id = new_tool_setting_node_id(game_id, tool_id);
         let reason = if reason.trim().is_empty() {
             "update"
@@ -33,7 +79,6 @@ impl ModdeDb {
             reason.trim()
         };
 
-        let mut tx = self.db.begin().await?;
         tx.execute(
             "INSERT INTO tool_setting_nodes (node_id, game_id, tool_id, enabled, settings, reason)
              VALUES (?, ?, ?, ?, ?, ?)",
@@ -67,6 +112,13 @@ impl ModdeDb {
             &vals![game_id, tool_id, enabled, settings_json, node_id],
         )
         .await?;
+        if let Some(paths) = files {
+            tx.execute(DELETE_APPLIED, &vals![game_id, tool_id]).await?;
+            for path in paths {
+                tx.execute(INSERT_APPLIED, &vals![game_id, tool_id, path.clone()])
+                    .await?;
+            }
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -214,12 +266,7 @@ impl ModdeDb {
     ) -> Result<()> {
         for path in rel_paths {
             self.db
-                .execute(
-                    "INSERT INTO tool_applied_files (game_id, tool_id, rel_path)
-                     VALUES (?, ?, ?)
-                     ON CONFLICT(game_id, tool_id, rel_path) DO NOTHING",
-                    &vals![game_id, tool_id, path.clone()],
-                )
+                .execute(INSERT_APPLIED, &vals![game_id, tool_id, path.clone()])
                 .await?;
         }
         Ok(())
@@ -275,10 +322,7 @@ impl ModdeDb {
     /// Clear all applied file records for a tool on a game.
     pub async fn clear_applied_files(&self, game_id: &GameId, tool_id: &str) -> Result<()> {
         self.db
-            .execute(
-                "DELETE FROM tool_applied_files WHERE game_id = ? AND tool_id = ?",
-                &vals![game_id, tool_id],
-            )
+            .execute(DELETE_APPLIED, &vals![game_id, tool_id])
             .await?;
         Ok(())
     }

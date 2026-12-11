@@ -30,6 +30,11 @@ pub(super) fn apply_payload(
     let applied_paths =
         managed_paths_for_executable_dir(game_dir, &target_dir, &managed_paths_from_config(config));
     let existing = scan_optiscaler_install_in_dir(&target_dir, &applied_paths)?;
+    let optiscaler_dll = source_dir.join("OptiScaler.dll");
+    let dest = modde_core::fs::case_match_path(&target_dir, Path::new(dll_name))?;
+    if optiscaler_dll.is_file() {
+        check_proxy_destination(game_dir, &dest, config)?;
+    }
     if backup_unmanaged
         && matches!(
             existing.status,
@@ -45,11 +50,15 @@ pub(super) fn apply_payload(
     let mut applied = AppliedFiles::default();
 
     // Copy OptiScaler as the requested DLL name
-    let optiscaler_dll = source_dir.join("OptiScaler.dll");
-    if optiscaler_dll.exists() {
-        let dest = target_dir.join(dll_name);
-        std::fs::copy(&optiscaler_dll, &dest)
-            .with_context(|| format!("failed to copy OptiScaler to {}", dest.display()))?;
+    if optiscaler_dll.is_file() {
+        let temp = tempfile::NamedTempFile::new_in(&target_dir)?;
+        std::fs::copy(&optiscaler_dll, temp.path())
+            .with_context(|| format!("failed to prepare OptiScaler for {}", dest.display()))?;
+        if check_proxy_destination(game_dir, &dest, config)? {
+            temp.persist(&dest)?;
+        } else {
+            temp.persist_noclobber(&dest)?;
+        }
         let rel = relative_to_game(game_dir, &dest)?;
         applied.files.push(rel);
         info!(as_dll = %dll_name, "applied OptiScaler DLL");
@@ -88,6 +97,7 @@ pub(super) fn apply_payload(
                 continue;
             };
             if !name.eq_ignore_ascii_case("OptiScaler.dll")
+                && !name.eq_ignore_ascii_case(dll_name)
                 && !name.eq_ignore_ascii_case("OptiScaler.ini")
                 && !name.eq_ignore_ascii_case(FSR4_DLL_NAME)
                 && name.to_ascii_lowercase().ends_with(".dll")
@@ -144,6 +154,39 @@ pub(super) fn apply_payload(
     Ok(applied)
 }
 
+fn check_proxy_destination(game_dir: &Path, dest: &Path, config: &ToolConfig) -> Result<bool> {
+    let metadata = match std::fs::symlink_metadata(dest) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let owned = || -> Result<bool> {
+        let path = normalize_rel_path(relative_to_game(game_dir, dest)?.to_string_lossy());
+        let expected = config
+            .settings
+            .get("managed_manifest")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .find_map(|entry| {
+                let name = entry.get("path")?.as_str()?;
+                (normalize_rel_path(name) == path)
+                    .then(|| entry.get("hash")?.as_str())
+                    .flatten()
+            });
+        Ok(match expected {
+            Some(hash) => file_hash_hex(dest)? == hash,
+            None => false,
+        })
+    };
+    anyhow::ensure!(
+        metadata.is_file() && (super::scan::is_likely_optiscaler_proxy(dest) || owned()?),
+        "refusing to overwrite an unowned OptiScaler proxy: {}",
+        dest.display()
+    );
+    Ok(true)
+}
+
 fn remove_stale_proxy_dlls(existing: &OptiScalerInstallState, selected_proxy: &str) -> Result<()> {
     for file in &existing.recognized_files {
         let Some(name) = file.rel_path.to_str() else {
@@ -189,7 +232,7 @@ pub(super) fn preview_apply_for(
         preview_source_file(
             game_dir,
             &optiscaler_dll,
-            &target_dir.join(dll_name),
+            &modde_core::fs::case_match_path(&target_dir, Path::new(dll_name))?,
             &mut preview,
         )?;
     } else {
@@ -234,6 +277,7 @@ pub(super) fn preview_apply_for(
                 continue;
             };
             if !name.eq_ignore_ascii_case("OptiScaler.dll")
+                && !name.eq_ignore_ascii_case(dll_name)
                 && !name.eq_ignore_ascii_case("OptiScaler.ini")
                 && !name.eq_ignore_ascii_case(FSR4_DLL_NAME)
                 && name.to_ascii_lowercase().ends_with(".dll")

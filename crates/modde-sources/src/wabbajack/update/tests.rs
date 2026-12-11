@@ -92,6 +92,25 @@ async fn detects_same_version_republish_with_exact_lineage() {
     let path = temp.path().join("installed.wabbajack");
     write_package(&path, "Local-List", "MAKER", &[]);
     let mut profile = profile(&path);
+    let reference = gallery_list_fixture(
+        "local",
+        "local list",
+        Some(xxh64(&std::fs::read(&path).unwrap(), 0)),
+    );
+    let legacy = compare_gallery(
+        &profile,
+        installed_package(&profile).await.unwrap(),
+        &[reference],
+    );
+    assert_eq!(legacy.status, WabbajackUpdateStatus::Unknown);
+    assert!(legacy.warnings.iter().any(|message| {
+        message.contains("legacy manifest IDs cannot distinguish same-version republishes")
+    }));
+
+    profile.staging_path = Some(temp.path().join("stage"));
+    let receipt = temp.path().join("stage/_state/wabbajack-package.json");
+    let digests = modde_core::manifest::wabbajack::compute_package_digests(&path).unwrap();
+    modde_core::library::atomic_json(&receipt, &digests).unwrap();
     let hash = xxh64(&std::fs::read(&path).unwrap(), 0);
     let mut row = gallery_list_fixture("local", "local list", Some(hash ^ 1));
     for (expected, expected_hash) in [
@@ -205,4 +224,54 @@ async fn plans_isolated_candidate_with_verified_reuse_and_omission_impact() {
             "missing warning: {warning}"
         );
     }
+}
+
+#[tokio::test]
+async fn install_rejects_local_file_replaced_after_plan() {
+    use super::super::runner::{WabbajackInstallOptions, install_wabbajack};
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("candidate.wabbajack");
+    write_package(&path, "List", "Maker", &[]);
+    let mut profile = profile(&path);
+    profile.manifest_hash.clear();
+    profile.cached_package = None;
+    let client = reqwest::Client::new();
+    let plan = plan_wabbajack_update(
+        &client,
+        &profile,
+        WabbajackUpdatePlanOptions {
+            target: WabbajackUpdateTarget::Local(path.clone()),
+            game_dir: None,
+            store_dir: temp.path().join("store"),
+            staging_root: temp.path().join("staging"),
+            nexus_credentials_available: Some(false),
+        },
+    )
+    .await
+    .unwrap();
+    write_package(&path, "List", "Different author", &[]);
+    let error = install_wabbajack(
+        WabbajackInstallOptions {
+            db: None,
+            path: plan.package_path,
+            expected_package_sha256: Some(plan.package.package_sha256),
+            profile_name: Some(profile.profile_name),
+            game_dir: None,
+            force: false,
+            no_deploy: true,
+            safety: Default::default(),
+            diagnostics: None,
+            archive_retention: Default::default(),
+            missing_archive_policy: Default::default(),
+        },
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("SHA-256 does not match the approved plan")
+    );
 }

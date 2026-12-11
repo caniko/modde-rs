@@ -1,7 +1,7 @@
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use modde_core::GameId;
 use modde_core::settings::AppSettings;
 use rmcp::{handler::server::wrapper::Parameters, tool, tool_router};
@@ -124,7 +124,7 @@ async fn config(state: &State, input: ConfigInput) -> Result<Value> {
         None => None,
     };
     let mut settings = state.settings.lock().await;
-    let mut next = settings.clone();
+    let (_file_lock, mut next) = settings_for_patch(state, &settings, !input.dry_run)?;
     if input.clear_download_dir {
         next.download_dir = None;
     }
@@ -148,15 +148,38 @@ async fn config(state: &State, input: ConfigInput) -> Result<Value> {
     Ok(report)
 }
 
+pub(super) fn settings_for_patch(
+    state: &State,
+    in_memory: &AppSettings,
+    write: bool,
+) -> Result<(Option<std::fs::File>, AppSettings)> {
+    let Some(path) = &state.config_path else {
+        return Ok((None, in_memory.clone()));
+    };
+    let lock = write
+        .then(|| modde_core::library::lock_file(&path.with_extension("lock")))
+        .transpose()?;
+    let settings = match std::fs::read_to_string(path) {
+        Ok(text) => toml::from_str(&text).with_context(|| format!("parse {}", path.display()))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => AppSettings::default(),
+        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
+    };
+    Ok((lock, settings))
+}
+
 pub(super) fn save_settings(state: &State, settings: &AppSettings) -> Result<()> {
-    if state.isolated {
+    let Some(path) = &state.config_path else {
         return Ok(());
-    }
-    let path = AppSettings::config_path();
-    let dir = modde_core::paths::modde_config_dir();
-    std::fs::create_dir_all(&dir)?;
+    };
+    persist_settings(path, settings)
+}
+
+fn persist_settings(path: &Path, settings: &AppSettings) -> Result<()> {
+    let dir = path.parent().context("missing settings directory")?;
+    std::fs::create_dir_all(dir)?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(toml::to_string_pretty(settings)?.as_bytes())?;
+    file.as_file().sync_all()?;
     file.persist(path)?;
     Ok(())
 }
@@ -169,5 +192,38 @@ mod tests {
             "postgresql://dbuser:secret@localhost:5432/modde?password=other#secret",
         );
         assert_eq!(url.as_deref(), Some("postgresql://localhost:5432/modde"));
+    }
+
+    #[tokio::test]
+    async fn config_set_preserves_cli_changes_made_after_server_startup() {
+        use super::*;
+        let temp = tempfile::tempdir().unwrap();
+        let mut server =
+            ModdeMcpServer::with_settings(AppSettings::default(), temp.path().join("db.sqlite"))
+                .await
+                .unwrap();
+        let path = temp.path().join("settings.toml");
+        std::sync::Arc::get_mut(&mut server.state)
+            .unwrap()
+            .config_path = Some(path.clone());
+        let cli = AppSettings {
+            download_dir: Some(temp.path().join("cli-downloads")),
+            selected_game: Some("cyberpunk2077".into()),
+            ..AppSettings::default()
+        };
+        cli.save_to(&path);
+        config(
+            &server.state,
+            serde_json::from_value(json!({
+                "action": "set", "dry_run": false, "theme": "dark"
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let saved = AppSettings::load_from(&path);
+        assert_eq!(saved.theme, "dark");
+        assert_eq!(saved.download_dir, cli.download_dir);
+        assert_eq!(saved.selected_game, cli.selected_game);
     }
 }

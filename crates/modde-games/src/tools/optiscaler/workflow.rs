@@ -902,7 +902,7 @@ async fn configure(
             Err(error) => return Err(error).with_context(|| format!("remove {}", path.display())),
         }
     }
-    persist(db, &typed_id, &stored, &mut report, applied).await?;
+    persist(db, &typed_id, &mut report, applied).await?;
     Ok(report)
 }
 
@@ -1023,7 +1023,6 @@ fn backup_snapshot(
 async fn persist(
     db: &ModdeDb,
     id: &GameId,
-    stored: &Stored,
     report: &mut OptiScalerConfigureReport,
     files: Vec<PathBuf>,
 ) -> Result<()> {
@@ -1052,7 +1051,11 @@ async fn persist(
     );
     report.config.set(MANIFEST, manifest);
     let settings = serde_json::to_string(&report.config.settings)?;
-    db.save_tool_config_with_reason(
+    let paths = entries
+        .into_iter()
+        .map(|(path, _, _)| path.to_string_lossy().replace('\\', "/"))
+        .collect::<Vec<_>>();
+    db.replace_tool_state(
         id,
         TOOL,
         report.config.enabled,
@@ -1062,17 +1065,9 @@ async fn persist(
             OptiScalerConfigureAction::Remove => "optiscaler:remove",
             OptiScalerConfigureAction::Restore => "optiscaler:restore",
         },
+        &paths,
     )
     .await?;
-    let paths: BTreeSet<_> = entries.into_iter().map(|(path, _, _)| path).collect();
-    if paths != stored.files {
-        db.clear_applied_files(id, TOOL).await?;
-        let paths: Vec<_> = paths
-            .into_iter()
-            .map(|path| path.to_string_lossy().replace('\\', "/"))
-            .collect();
-        db.save_applied_files(id, TOOL, &paths).await?;
-    }
     Ok(())
 }
 

@@ -30,13 +30,17 @@ use crate::wabbajack::update::{candidate_staging_path, profile_package_receipt};
 
 mod deployment;
 pub use deployment::{DeploymentDrift, deploy_mo2_to_game_tracked, verify_wabbajack_deployment};
-pub(super) use deployment::{deployment_inventory_path, inspect_live_deployment};
+pub(super) use deployment::{
+    deployment_has_pending, deployment_inventory_path, inspect_live_deployment,
+};
 
 /// User-supplied options controlling a single Wabbajack install run.
 #[derive(Debug, Clone)]
 pub struct WabbajackInstallOptions {
     pub db: Option<modde_core::db::ModdeDb>,
     pub path: PathBuf,
+    /// SHA-256 approved by a caller that previously planned this install.
+    pub expected_package_sha256: Option<String>,
     pub profile_name: Option<String>,
     pub game_dir: Option<PathBuf>,
     pub force: bool,
@@ -105,9 +109,17 @@ pub async fn install_wabbajack(
     info!(path = %options.path.display(), ?options.profile_name, "installing Wabbajack modlist");
 
     let source = options.path.clone();
+    let expected = options.expected_package_sha256;
     let (manifest, package, cached) = tokio::task::spawn_blocking(move || -> Result<_> {
         let (manifest, _, package) = read_wabbajack_package(&source)
             .with_context(|| format!("failed to inspect {}", source.display()))?;
+        anyhow::ensure!(
+            expected
+                .as_ref()
+                .is_none_or(|digest| *digest == package.package_sha256),
+            "Wabbajack package SHA-256 does not match the approved plan: {}",
+            source.display()
+        );
         let cached = cache_wabbajack_file_by_digest(&source, &package)?;
         Ok((manifest, package, cached))
     })
@@ -241,8 +253,7 @@ pub async fn install_wabbajack(
     if let Some(ref game_dir) = options.game_dir
         && !options.no_deploy
     {
-        tokio::fs::create_dir_all(game_dir).await?;
-        let canonical_game = tokio::fs::canonicalize(game_dir).await?;
+        let canonical_game = modde_core::library::normalized_path(&std::path::absolute(game_dir)?);
         let inventory = deployment_inventory_path(&staging_root, &canonical_game);
         deploy_mo2_to_game_tracked(&staging, &canonical_game, &package, &inventory)
             .await
@@ -397,45 +408,60 @@ pub async fn configure_wine_overrides(
 /// `ModOrganizer.ini`, or the only profile when the ini is absent. `None`
 /// (no ini and zero or several profiles) keeps the legacy deploy-everything
 /// behavior.
-fn mo2_enabled_mods(staging: &Path) -> Option<Vec<String>> {
-    let selected = std::fs::read_to_string(staging.join("ModOrganizer.ini"))
-        .ok()
-        .and_then(|ini| {
-            ini.lines().find_map(|line| {
-                let value = line.trim().strip_prefix("selected_profile=")?;
-                Some(
-                    value
-                        .strip_prefix("@ByteArray(")
-                        .and_then(|v| v.strip_suffix(')'))
-                        .unwrap_or(value)
-                        .to_string(),
-                )
-            })
-        });
-    let profiles_dir = staging.join("profiles");
-    let profile = if let Some(name) = selected {
-        name
-    } else {
-        let mut profiles = std::fs::read_dir(&profiles_dir)
-            .ok()?
-            .filter_map(Result::ok)
-            .filter(|entry| entry.path().join("modlist.txt").is_file());
-        let only = profiles.next()?;
-        if profiles.next().is_some() {
-            return None;
-        }
-        only.file_name().to_string_lossy().into_owned()
+fn mo2_enabled_mods(staging: &Path) -> Result<Option<Vec<String>>> {
+    use std::io::ErrorKind;
+    let ini_path = staging.join("ModOrganizer.ini");
+    let ini = match std::fs::read_to_string(&ini_path) {
+        Ok(ini) => ini,
+        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error).with_context(|| format!("read {}", ini_path.display())),
     };
-    let modlist = std::fs::read_to_string(profiles_dir.join(profile).join("modlist.txt")).ok()?;
-    Some(
-        modlist
-            .lines()
-            .filter_map(|line| line.trim_end_matches('\r').strip_prefix('+'))
-            // A mod name is a single directory under mods/, never a path.
-            .filter(|name| Path::new(name).file_name() == Some(std::ffi::OsStr::new(name)))
-            .map(str::to_string)
-            .collect(),
-    )
+    let selected = ini.lines().find_map(|line| {
+        let value = line.trim().strip_prefix("selected_profile=")?;
+        Some(
+            value
+                .strip_prefix("@ByteArray(")
+                .and_then(|v| v.strip_suffix(')'))
+                .unwrap_or(value),
+        )
+    });
+    let profiles_dir = staging.join("profiles");
+    let modlist_path = if let Some(name) = selected {
+        anyhow::ensure!(is_mo2_name(name), "invalid MO2 profile name: {name}");
+        profiles_dir.join(name).join("modlist.txt")
+    } else {
+        let profiles = match std::fs::read_dir(&profiles_dir) {
+            Ok(profiles) => profiles,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(error).with_context(|| format!("read {}", profiles_dir.display()));
+            }
+        };
+        let mut only = None;
+        for profile in profiles {
+            let profile = profile?;
+            if profile.file_type()?.is_dir() {
+                let path = profile.path().join("modlist.txt");
+                if path.try_exists()? && only.replace(path).is_some() {
+                    return Ok(None);
+                }
+            }
+        }
+        let Some(path) = only else { return Ok(None) };
+        path
+    };
+    let modlist = std::fs::read_to_string(&modlist_path)
+        .with_context(|| format!("read {}", modlist_path.display()))?;
+    let mut enabled = Vec::new();
+    for name in modlist.lines().filter_map(|line| line.strip_prefix('+')) {
+        anyhow::ensure!(is_mo2_name(name), "invalid enabled MO2 mod name: {name}");
+        enabled.push(name.to_owned());
+    }
+    Ok(Some(enabled))
+}
+
+fn is_mo2_name(name: &str) -> bool {
+    Path::new(name).file_name() == Some(std::ffi::OsStr::new(name)) && !name.contains('\\')
 }
 
 pub async fn deploy_mo2_to_game(staging: &Path, game_dir: &Path, force: bool) -> Result<()> {

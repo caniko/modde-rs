@@ -209,7 +209,8 @@ async fn manage_game(state: &State, input: GameInput) -> Result<Value> {
     }
     let path = std::path::absolute(required(input.install_path, "install_path")?)?;
     let path = modde_core::library::normalized_path(&path);
-    let mut next = settings.clone();
+    let (_file_lock, mut next) =
+        super::system::settings_for_patch(state, &settings, !input.dry_run)?;
     let index = next
         .game_paths
         .iter()

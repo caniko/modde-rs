@@ -401,3 +401,41 @@ fn same_version_republish_keeps_legacy_id_but_has_distinct_cached_bytes() {
     assert!(cache_package_at(&new, &before, bad_key.clone()).is_err());
     assert!(!bad_key.exists());
 }
+
+#[test]
+fn cache_self_copy_requires_existing_matching_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cached.wabbajack");
+    let digests = WabbajackPackageDigests {
+        package_sha256: crate::hash::sha256_hex(b"approved"),
+        package_xxhash64_b64: String::new(),
+        modlist_json_sha256: String::new(),
+        package_size: 8,
+        manifest_id: String::new(),
+    };
+    assert!(cache_package_at(&path, &digests, path.clone()).is_err());
+    std::fs::write(&path, b"wrong").unwrap();
+    assert!(cache_package_at(&path, &digests, path.clone()).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"wrong");
+    std::fs::write(&path, b"approved").unwrap();
+    assert_eq!(
+        cache_package_at(&path, &digests, path.clone()).unwrap(),
+        path
+    );
+}
+
+#[test]
+fn modlist_read_caps_actual_bytes_and_accepts_exact_limit() {
+    let mut input = std::io::Cursor::new(b"12345678");
+    assert!(
+        read_bounded_modlist(&mut input, 4)
+            .unwrap_err()
+            .to_string()
+            .contains("4-byte size limit")
+    );
+    assert_eq!(input.position(), 5);
+    assert_eq!(
+        read_bounded_modlist(b"1234".as_slice(), 4).unwrap(),
+        b"1234"
+    );
+}

@@ -175,9 +175,37 @@ async fn tracked_update_prunes_only_unchanged_owned_files() {
     );
     std::fs::write(game.join("Kept.dll"), b"modified").unwrap();
     std::fs::remove_file(game.join("new.dll")).unwrap();
-    let drift = verify_wabbajack_deployment(temp.path(), &game)
-        .await
+    let game_id = GameId::from("cyberpunk2077");
+    for (profile, package) in [("selected", &new_package), ("another", &old_package)] {
+        modde_core::library::atomic_json(
+            &profile_package_receipt(temp.path(), &game_id, profile),
+            package,
+        )
         .unwrap();
+    }
+    let mismatch = verify_wabbajack_deployment(
+        temp.path(),
+        &game,
+        &game_id,
+        "another",
+        &old_package.manifest_id,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        mismatch
+            .to_string()
+            .contains("does not match the selected profile")
+    );
+    let drift = verify_wabbajack_deployment(
+        temp.path(),
+        &game,
+        &game_id,
+        "selected",
+        &new_package.manifest_id,
+    )
+    .await
+    .unwrap();
     assert!(drift.tracked);
     assert_eq!((drift.modified, drift.missing, drift.unowned), (1, 1, 3));
 }
@@ -233,4 +261,91 @@ async fn profile_redeploy_resolves_active_candidate_instead_of_legacy_staging() 
         std::fs::read(legacy.join("mods/A/legacy.txt")).unwrap(),
         b"legacy"
     );
+}
+
+#[tokio::test]
+async fn first_deploy_refuses_unowned_collision_and_never_adopts_identical_bytes() {
+    let temp = tempfile::tempdir().unwrap();
+    let staging = temp.path().join("staging");
+    let mods = staging.join("mods/A");
+    let game = temp.path().join("game");
+    let inventory = temp.path().join("inventory.json");
+    std::fs::create_dir_all(&mods).unwrap();
+    std::fs::create_dir(&game).unwrap();
+    std::fs::write(mods.join("game.ini"), b"staged").unwrap();
+    std::fs::write(mods.join("new.txt"), b"new").unwrap();
+    std::fs::write(game.join("game.ini"), b"foreign").unwrap();
+    let error = deploy_mo2_to_game_tracked(&staging, &game, &test_package('a'), &inventory)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("unowned game file game.ini"));
+    assert_eq!(std::fs::read(game.join("game.ini")).unwrap(), b"foreign");
+    assert!(!game.join("new.txt").exists());
+    assert!(!inventory.exists());
+
+    std::fs::write(game.join("game.ini"), b"staged").unwrap();
+    for byte in ['a', 'b'] {
+        let tracked = deploy_mo2_to_game_tracked(&staging, &game, &test_package(byte), &inventory)
+            .await
+            .unwrap();
+        assert!(!tracked.files.contains_key(Path::new("game.ini")));
+        assert!(tracked.files.contains_key(Path::new("new.txt")));
+    }
+    std::fs::remove_file(mods.join("game.ini")).unwrap();
+    deploy_mo2_to_game_tracked(&staging, &game, &test_package('c'), &inventory)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(game.join("game.ini")).unwrap(), b"staged");
+}
+
+#[tokio::test]
+async fn incomplete_enabled_mods_leave_previous_deployment_intact() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = tmp.path().join("game");
+    let old = tmp.path().join("old");
+    let new = tmp.path().join("new");
+    let inventory = tmp.path().join("inventory.json");
+    std::fs::create_dir_all(old.join("mods/A")).unwrap();
+    std::fs::write(old.join("mods/A/old.txt"), b"old").unwrap();
+    deploy_mo2_to_game_tracked(&old, &game, &test_package('a'), &inventory)
+        .await
+        .unwrap();
+    let previous = std::fs::read(&inventory).unwrap();
+    std::fs::create_dir_all(new.join("mods/Present")).unwrap();
+    std::fs::write(new.join("mods/Present/new.txt"), b"new").unwrap();
+    std::fs::create_dir_all(new.join("profiles/Default")).unwrap();
+    std::fs::write(
+        new.join("profiles/Default/modlist.txt"),
+        b"+Present\n+Missing\n",
+    )
+    .unwrap();
+
+    for invalid in [false, true] {
+        if invalid {
+            std::fs::write(new.join("mods/Missing"), b"not a directory").unwrap();
+        }
+        let error = deploy_mo2_to_game_tracked(&new, &game, &test_package('b'), &inventory)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("enabled MO2 mod"));
+        assert_eq!(std::fs::read(game.join("old.txt")).unwrap(), b"old");
+        assert!(!game.join("new.txt").exists());
+        assert_eq!(std::fs::read(&inventory).unwrap(), previous);
+    }
+}
+
+#[tokio::test]
+async fn redeploy_without_candidate_or_legacy_mods_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let staging = tmp.path().join("never-installed");
+    let game = tmp.path().join("game");
+    let error = deploy_mo2_to_game(&staging, &game, false)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("no Wabbajack candidate or legacy mods directory")
+    );
+    assert!(!game.exists());
 }

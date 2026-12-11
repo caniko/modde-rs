@@ -215,7 +215,12 @@ async fn collection(state: &State, input: CollectionInput) -> Result<Value> {
         else {
             anyhow::bail!("collection resolved to a non-Nexus artifact");
         };
-        let id = format!("{domain}_{mod_id}_{file_id}");
+        let id = super::mods::nexus_artifact_id(
+            domain,
+            mod_id,
+            file_id,
+            super::mods::NexusArtifact::CollectionRaw,
+        );
         let destination = store.join(&id);
         if !destination.is_dir() {
             let file = api
@@ -231,10 +236,7 @@ async fn collection(state: &State, input: CollectionInput) -> Result<Value> {
             let tmp = tempfile::tempdir()?;
             let archive = tmp.path().join(filename);
             super::mods::download(&client, &url, &archive).await?;
-            tokio::fs::create_dir_all(&store).await?;
-            let stage = tempfile::tempdir_in(&store)?;
-            modde_core::installer::extract_archive(&archive, stage.path())?;
-            tokio::fs::rename(stage.path(), destination).await?;
+            stage_collection_archive(&store, &archive, &destination).await?;
         }
         profile.mods.push(EnabledMod {
             mod_id: id,
@@ -249,4 +251,16 @@ async fn collection(state: &State, input: CollectionInput) -> Result<Value> {
     }
     let id = state.profiles.create(&profile).await?;
     Ok(json!({"dry_run": false, "id": id, "profile": profile}))
+}
+
+pub(super) async fn stage_collection_archive(
+    store: &std::path::Path,
+    archive: &std::path::Path,
+    destination: &std::path::Path,
+) -> Result<()> {
+    tokio::fs::create_dir_all(store).await?;
+    let stage = tempfile::tempdir_in(store)?;
+    modde_core::installer::extract_archive(archive, stage.path())?;
+    tokio::fs::rename(stage.path(), destination).await?;
+    Ok(())
 }

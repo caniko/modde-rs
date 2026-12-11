@@ -59,16 +59,20 @@ pub(super) async fn download_package(
         } else {
             copy_zip_response(response.error_for_status()?, &mut file).await?
         };
-        let written = direct || (cdn && copy_cdn_parts(client, url.clone(), &mut file).await?);
+        let written = direct
+            || (cdn && copy_cdn_parts(client, url.clone(), &mut file, expected_hash).await?);
         file.flush().await?;
         drop(file);
         if !written {
             ensure!(authored.is_some(), "Wabbajack download is not a ZIP: {url}");
-            path = download_metadata_package(client, authored.as_ref(), scratch.path()).await?;
+            path =
+                download_metadata_package(client, authored.as_ref(), scratch.path(), expected_hash)
+                    .await?;
             name = package_filename(&path)?;
         }
     } else {
-        path = download_metadata_package(client, authored.as_ref(), scratch.path()).await?;
+        path = download_metadata_package(client, authored.as_ref(), scratch.path(), expected_hash)
+            .await?;
         name = package_filename(&path)?;
     }
 
@@ -108,9 +112,12 @@ async fn download_metadata_package(
     client: &Client,
     authored: Option<&(String, String)>,
     output_dir: &Path,
+    expected_hash: Option<u64>,
 ) -> Result<PathBuf> {
     let (base, name) = authored.context("missing Wabbajack authored-files metadata URL")?;
-    download_authored_wabbajack_file(client, name, base, output_dir).await
+    let hash =
+        expected_hash.context("multipart Wabbajack downloads require an expected XXH64 hash")?;
+    download_authored_wabbajack_file(client, name, base, output_dir, hash).await
 }
 
 async fn copy_zip_response(mut response: Response, file: &mut tokio::fs::File) -> Result<bool> {
@@ -133,7 +140,12 @@ async fn copy_zip_response(mut response: Response, file: &mut tokio::fs::File) -
     Ok(false)
 }
 
-async fn copy_cdn_parts(client: &Client, url: Url, file: &mut tokio::fs::File) -> Result<bool> {
+async fn copy_cdn_parts(
+    client: &Client,
+    url: Url,
+    file: &mut tokio::fs::File,
+    expected_hash: Option<u64>,
+) -> Result<bool> {
     let mut parts = url;
     parts.set_fragment(None);
     parts
@@ -151,6 +163,10 @@ async fn copy_cdn_parts(client: &Client, url: Url, file: &mut tokio::fs::File) -
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(index != 0);
         }
+        ensure!(
+            expected_hash.is_some(),
+            "multipart Wabbajack downloads require an expected XXH64 hash"
+        );
         copy_body(response.error_for_status()?, file).await?;
     }
     unreachable!("u64 parts index space exhausted")

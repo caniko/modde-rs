@@ -164,12 +164,15 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
     let dir = state.data_dir.join("profiles").join(&profile.name);
     let staging = dir.join("staging");
     let backup = dir.join("staging.bak");
-    if matches!(profile.source, ProfileSource::Wabbajack { .. }) {
+    if let ProfileSource::Wabbajack { manifest_hash } = &profile.source {
         let package_staging = state.data_dir.join("staging").join(&profile.name);
         if matches!(input.action, Action::Verify) {
             let drift = modde_sources::wabbajack::runner::verify_wabbajack_deployment(
                 &state.data_dir.join("staging"),
                 &install,
+                &profile.game_id,
+                &profile.name,
+                manifest_hash,
             )
             .await?;
             return Ok(json!({"profile": profile.name, "deployment": drift}));
@@ -295,6 +298,9 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
         if matches!(input.action, Action::HotDeploy) {
             plugin.apply_hot_deploy_patch(&patch, &staging, &install)?;
         } else {
+            for dest in alternate.keys() {
+                alternate_link(dest, &store)?;
+            }
             // Prepare a new generation before replacing the one live links reference.
             std::fs::create_dir_all(&dir)?;
             let scratch = tempfile::tempdir_in(&dir)?;
@@ -312,13 +318,7 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
             plugin.deploy_to_install_at(&staging, &install, prefix)?;
             plugin.post_deploy_at(&install, prefix)?;
             for (dest, source) in &alternate {
-                std::fs::create_dir_all(dest.parent().context("missing alternate target parent")?)?;
-                match std::fs::symlink_metadata(dest) {
-                    Ok(_) => std::fs::remove_file(dest)?,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.into()),
-                }
-                modde_core::fs::symlink_async(source, dest).await?;
+                install_alternate_link(dest, source, &store).await?;
             }
         }
     }
@@ -326,6 +326,50 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
         json!({"dry_run": !write, "profile": profile.name, "target": target, "staging": staging,
         "changes": changes, "alternate_targets": alternate, "missing_mods": missing}),
     )
+}
+
+fn alternate_link(dest: &Path, store: &Path) -> Result<Option<PathBuf>> {
+    match std::fs::read_link(dest) {
+        Ok(link)
+            if link.strip_prefix(store).is_ok_and(|relative| {
+                relative.components().count() >= 2
+                    && relative
+                        .components()
+                        .all(|part| matches!(part, std::path::Component::Normal(_)))
+            }) =>
+        {
+            Ok(Some(link))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        _ => anyhow::bail!(
+            "refusing to overwrite an unowned alternate target: {}",
+            dest.display()
+        ),
+    }
+}
+
+async fn install_alternate_link(dest: &Path, source: &Path, store: &Path) -> Result<()> {
+    let previous = alternate_link(dest, store)?;
+    if previous.as_deref() == Some(source) {
+        return Ok(());
+    }
+    let parent = dest.parent().context("missing alternate target parent")?;
+    std::fs::create_dir_all(parent)?;
+    if previous.is_none() {
+        // Creating a symlink directly is already atomic and refuses an occupied name.
+        modde_core::fs::symlink_async(source, dest).await?;
+    } else {
+        let scratch = tempfile::tempdir_in(parent)?;
+        let link = scratch.path().join("link");
+        modde_core::fs::symlink_async(source, &link).await?;
+        ensure!(
+            alternate_link(dest, store)? == previous,
+            "alternate target changed: {}",
+            dest.display()
+        );
+        std::fs::rename(link, dest)?;
+    }
+    Ok(())
 }
 
 fn managed_links(root: &Path, staging: &Path, expected: &Path) -> Result<Vec<PathBuf>> {
@@ -591,5 +635,29 @@ async fn patcher(state: &State, input: PatcherInput) -> Result<Value> {
         )
         .await?;
         Ok(json!({"restored": files, "profile": profile.name}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn alternate_target_refuses_foreign_file_and_replaces_store_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let dest = temp.path().join("config.ini");
+        let store = temp.path().join("store");
+        let old = store.join("old/config.ini");
+        let new = store.join("new/config.ini");
+        std::fs::write(&dest, b"user config").unwrap();
+        let error = install_alternate_link(&dest, &new, &store)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("unowned alternate target"));
+        assert_eq!(std::fs::read(&dest).unwrap(), b"user config");
+        std::fs::remove_file(&dest).unwrap();
+        install_alternate_link(&dest, &old, &store).await.unwrap();
+        install_alternate_link(&dest, &new, &store).await.unwrap();
+        assert_eq!(std::fs::read_link(&dest).unwrap(), new);
     }
 }
