@@ -164,11 +164,17 @@ async fn profile(state: &State, input: ProfileInput) -> Result<Value> {
                 state.db().copy_profile_auxiliary_state(id, new_id).await?;
                 Some(new_id)
             } else {
+                let context = modde_games::library::context::for_game(
+                    &state.settings().await,
+                    profile.game_id.as_str(),
+                    state.db(),
+                )
+                .await?;
                 Some(
-                    pm.fork_with_options(
+                    pm.fork_scoped(
                         &profile.name,
                         &target,
-                        &profile.game_id,
+                        &context.saves,
                         ForkOptions {
                             unlock: input.unlock_clone,
                         },

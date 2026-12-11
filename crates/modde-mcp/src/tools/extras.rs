@@ -343,7 +343,13 @@ async fn saves(state: &State, input: SavesInput) -> Result<Value> {
                 .directory
                 .context("no saves directory for installation")?;
             let files = if write {
-                Some(SaveManager::new(state.db()).capture(scope, &profile.name, &path)?)
+                let fingerprint = modde_games::save_fingerprint(&profile);
+                Some(SaveManager::new(state.db()).capture_with_fingerprint(
+                    scope,
+                    &profile.name,
+                    &path,
+                    Some(&fingerprint),
+                )?)
             } else {
                 None
             };

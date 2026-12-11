@@ -1,6 +1,10 @@
+use std::io::ErrorKind;
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
+use fomod_oxide::{DeclarativeConfig, ModuleConfig};
+use modde_core::installer::{self, InstallMethod, InstallProbe};
 use modde_core::nexus_id::validate_game_domain;
 use modde_core::{EnabledMod, GameId, LoadOrderLock, LockReason, NexusModId, ProfileSource};
 use modde_sources::nexus::{
@@ -9,7 +13,7 @@ use modde_sources::nexus::{
 };
 use rmcp::{handler::server::wrapper::Parameters, tool, tool_router};
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{ModdeMcpServer, State, ToolResult, dry_run_default, encode, required, respond};
@@ -181,7 +185,7 @@ async fn browse(state: &State, input: BrowseInput) -> Result<Value> {
 async fn collection(state: &State, input: CollectionInput) -> Result<Value> {
     use modde_core::{TransactionPackage, TransactionVersion};
     validate_slug(&input.slug)?;
-    let _guard = state.mutation(!input.dry_run).await?;
+    let mut guard = state.mutation(!input.dry_run).await?;
     let (client, key, api) = api(state).await?;
     let manifest = api
         .get_collection_by_slug(&input.slug, input.revision)
@@ -222,25 +226,42 @@ async fn collection(state: &State, input: CollectionInput) -> Result<Value> {
             domain,
             mod_id,
             file_id,
-            super::mods::NexusArtifact::CollectionRaw,
+            super::mods::NexusArtifact::CollectionAnalyzed,
         );
         let destination = store.join(&id);
-        if !destination.is_dir() {
-            let file = api
-                .get_mod_files(domain, mod_id)
-                .await?
-                .files
-                .into_iter()
-                .find(|f| f.file_id == file_id)
-                .context("collection file not found")?;
-            let filename = modde_core::fs::safe_file_name(&file.file_name)
-                .context("invalid archive file name")?;
-            let url = cdn::generate_download_link(&client, &key, domain, mod_id, file_id).await?;
-            let tmp = tempfile::tempdir()?;
-            let archive = tmp.path().join(filename);
-            super::mods::download(&client, &url, &archive).await?;
-            stage_collection_archive(&store, &archive, &destination).await?;
-        }
+        let receipt = state
+            .data_dir
+            .join("collection-installs")
+            .join(format!("{id}.json"));
+        let install = match read_collection_install(&destination, &receipt)? {
+            Some(install) => install,
+            None => {
+                let file = api
+                    .get_mod_files(domain, mod_id)
+                    .await?
+                    .files
+                    .into_iter()
+                    .find(|f| f.file_id == file_id)
+                    .context("collection file not found")?;
+                let filename = modde_core::fs::safe_file_name(&file.file_name)
+                    .context("invalid archive file name")?;
+                let url =
+                    cdn::generate_download_link(&client, &key, domain, mod_id, file_id).await?;
+                let tmp = tempfile::tempdir()?;
+                let archive = tmp.path().join(filename);
+                super::mods::download(&client, &url, &archive).await?;
+                let game = profile.game_id.clone();
+                let (install, held_guard) = tokio::task::spawn_blocking(move || {
+                    let _tmp = tmp;
+                    let install =
+                        stage_collection_archive(&game, &archive, &destination, &receipt)?;
+                    Ok::<_, anyhow::Error>((install, guard))
+                })
+                .await??;
+                guard = held_guard;
+                install
+            }
+        };
         profile.mods.push(EnabledMod {
             mod_id: id,
             display_name: Some(artifact.display_name),
@@ -249,6 +270,12 @@ async fn collection(state: &State, input: CollectionInput) -> Result<Value> {
             nexus_mod_id: Some(mod_id),
             nexus_file_id: Some(file_id),
             nexus_game_domain: Some(domain.clone()),
+            fomod_config: match &install.method {
+                InstallMethod::Fomod { config_toml, .. } => config_toml.clone(),
+                _ => None,
+            },
+            install_method: Some(install.method),
+            source_archive_hash: Some(install.source_archive_hash),
             ..Default::default()
         });
     }
@@ -256,14 +283,212 @@ async fn collection(state: &State, input: CollectionInput) -> Result<Value> {
     Ok(json!({"dry_run": false, "id": id, "profile": profile}))
 }
 
-pub(super) async fn stage_collection_archive(
-    store: &std::path::Path,
-    archive: &std::path::Path,
-    destination: &std::path::Path,
-) -> Result<()> {
-    tokio::fs::create_dir_all(store).await?;
+#[derive(Debug, Deserialize, Serialize)]
+struct CollectionInstall {
+    method: InstallMethod,
+    source_archive_hash: String,
+}
+
+fn read_collection_install(
+    destination: &Path,
+    receipt: &Path,
+) -> Result<Option<CollectionInstall>> {
+    match destination.symlink_metadata() {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+        Ok(metadata) => ensure!(
+            metadata.is_dir(),
+            "collection artifact path is not a directory: {}",
+            destination.display()
+        ),
+    }
+    let data = std::fs::read(receipt).with_context(|| {
+        format!(
+            "cannot read collection install metadata {}",
+            receipt.display()
+        )
+    })?;
+    Ok(Some(serde_json::from_slice(&data).with_context(|| {
+        format!("invalid collection install metadata {}", receipt.display())
+    })?))
+}
+
+fn stage_collection_archive(
+    game: &GameId,
+    archive: &Path,
+    destination: &Path,
+    receipt: &Path,
+) -> Result<CollectionInstall> {
+    let extracted = tempfile::tempdir()?;
+    installer::extract_archive(archive, extracted.path())?;
+    let probe = modde_games::resolve_game_plugin(game.as_str())
+        .map_or_else(InstallProbe::noop, modde_games::game_probe);
+    let hash = installer::xxh64_file_hex(archive)?;
+    let mut plan = installer::analyze(extracted.path(), &probe, hash)?;
+    if let InstallMethod::Fomod {
+        module_config,
+        config_toml,
+    } = &mut plan.method
+        && config_toml.is_none()
+    {
+        let source_root = extracted.path().join(
+            plan.strip_prefix
+                .as_deref()
+                .unwrap_or_else(|| Path::new("")),
+        );
+        let xml = std::fs::read_to_string(source_root.join(module_config))?;
+        let config = ModuleConfig::parse(&xml)?;
+        let defaults = DeclarativeConfig::from_defaults(&xml, &config.module_name.value, &config);
+        defaults
+            .apply(&xml, &mut fomod_oxide::Installer::new(config))
+            .with_context(|| {
+                format!(
+                    "collection artifact requires installer choices (fomod); import it standalone: {}",
+                    archive.display()
+                )
+            })?;
+        *config_toml = Some(toml::to_string(&defaults)?);
+    }
+    ensure!(
+        plan.method.is_ready(),
+        "collection artifact requires installer choices or a supported layout ({}); import it standalone: {}",
+        plan.method.label(),
+        archive.display()
+    );
+    let store = destination
+        .parent()
+        .context("missing collection store path")?;
+    std::fs::create_dir_all(store)?;
     let stage = tempfile::tempdir_in(store)?;
-    modde_core::installer::extract_archive(archive, stage.path())?;
-    tokio::fs::rename(stage.path(), destination).await?;
-    Ok(())
+    // Some installers use the final store basename as the deployed mod name.
+    let staged = stage.path().join(
+        destination
+            .file_name()
+            .context("missing collection artifact ID")?,
+    );
+    installer::execute(&mut plan, extracted.path(), &staged)?;
+    let install = CollectionInstall {
+        method: plan.method,
+        source_archive_hash: plan.source_archive_hash,
+    };
+    // Readers require the directory too; an interrupted rename can be retried.
+    modde_core::library::atomic_json(receipt, &install)?;
+    std::fs::rename(staged, destination)?;
+    Ok(install)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+
+    use super::*;
+
+    fn write_archive(path: &Path, files: &[(&str, &[u8])]) {
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        for &(name, contents) in files {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(contents).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn collection_archive_stages_wrapper_overlay_without_touching_raw_artifact() {
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("mod.zip");
+        write_archive(&archive, &[("Wrapper/mod.dll", b"mod data")]);
+        let store = temp.path().join("store");
+        let raw = store.join("nexus-collection-raw_test_1_2");
+        std::fs::create_dir_all(raw.join("Wrapper")).unwrap();
+        std::fs::write(raw.join("Wrapper/mod.dll"), b"published raw data").unwrap();
+        let id = super::super::mods::nexus_artifact_id(
+            "test",
+            1_u64.into(),
+            2_u64.into(),
+            super::super::mods::NexusArtifact::CollectionAnalyzed,
+        );
+        let destination = store.join(&id);
+        let receipt = temp.path().join(format!("{id}.json"));
+        stage_collection_archive(
+            &GameId::from("unknown-game"),
+            &archive,
+            &destination,
+            &receipt,
+        )
+        .unwrap();
+        let cached = read_collection_install(&destination, &receipt)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(cached.method, InstallMethod::DllOverlay { .. }));
+        assert_eq!(
+            cached.source_archive_hash,
+            installer::xxh64_file_hex(&archive).unwrap()
+        );
+        assert_eq!(
+            std::fs::read(destination.join("__dll_overlay__/mod.dll")).unwrap(),
+            b"mod data"
+        );
+        assert!(!destination.join("Wrapper").exists());
+        assert_eq!(
+            std::fs::read(raw.join("Wrapper/mod.dll")).unwrap(),
+            b"published raw data"
+        );
+    }
+
+    #[test]
+    fn collection_archive_only_publishes_executable_fomod_defaults() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = GameId::from("unknown-game");
+        for (plugin_type, executable) in [("Recommended", true), ("Optional", false)] {
+            let xml = format!(
+                r#"<config><moduleName>Fixture</moduleName>
+                <installSteps order="Explicit"><installStep name="Textures">
+                <optionalFileGroups order="Explicit"><group name="Mode" type="SelectExactlyOne">
+                <plugins order="Explicit">
+                <plugin name="High"><description>High</description>
+                <files><file source="hi.dds" destination="textures/tex.dds"/></files>
+                <typeDescriptor><type name="{plugin_type}"/></typeDescriptor></plugin>
+                <plugin name="Low"><description>Low</description>
+                <files><file source="lo.dds" destination="textures/tex.dds"/></files>
+                <typeDescriptor><type name="Optional"/></typeDescriptor></plugin>
+                </plugins></group></optionalFileGroups></installStep></installSteps></config>"#
+            );
+            let archive = temp.path().join(format!("{plugin_type}.zip"));
+            write_archive(
+                &archive,
+                &[
+                    ("Wrapper/fomod/ModuleConfig.xml", xml.as_bytes()),
+                    ("Wrapper/hi.dds", b"high"),
+                    ("Wrapper/lo.dds", b"low"),
+                ],
+            );
+            let destination = temp.path().join("store").join(plugin_type);
+            let receipt = temp.path().join(format!("{plugin_type}.json"));
+            let result = stage_collection_archive(&game, &archive, &destination, &receipt);
+            if executable {
+                assert!(matches!(
+                    result.unwrap().method,
+                    InstallMethod::Fomod {
+                        config_toml: Some(_),
+                        ..
+                    }
+                ));
+                assert_eq!(
+                    std::fs::read(destination.join("textures/tex.dds")).unwrap(),
+                    b"high"
+                );
+                assert!(!destination.join("fomod").exists());
+            } else {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("requires installer choices")
+                );
+                assert!(!destination.exists());
+                assert!(!receipt.exists());
+            }
+        }
+    }
 }

@@ -165,7 +165,7 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
     let staging = dir.join("staging");
     let backup = dir.join("staging.bak");
     let alternate_state = dir.join("alternate-targets.json");
-    let previous_alternate = read_alternate_state(&alternate_state)?;
+    let alternate_backup = dir.join("alternate-targets.bak.json");
     if let ProfileSource::Wabbajack { manifest_hash } = &profile.source {
         let package_staging = state.data_dir.join("staging").join(&profile.name);
         if matches!(input.action, Action::Verify) {
@@ -192,16 +192,26 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
         );
     }
     let old = read_farm(&staging)?;
+    let store = state.data_dir.join("store");
+    let previous_alternate = read_alternate_state(&alternate_state, &store)?;
     if matches!(input.action, Action::Rollback) {
         ensure!(backup.is_dir(), "no previous staging generation");
+        let restored = read_alternate_state(&alternate_backup, &store)?;
         if write {
             state.production_paths()?;
+            for dest in restored.keys() {
+                alternate_link(dest, &store)?;
+            }
             modde_core::vfs::rollback(&profile.name).await?;
             plugin.deploy_to_install_at(&staging, &install, prefix)?;
+            restore_alternate_links(&previous_alternate, &restored, &store, &alternate_state)
+                .await?;
+            if alternate_backup.try_exists()? {
+                std::fs::remove_file(&alternate_backup)?;
+            }
         }
         return Ok(json!({"dry_run": !write, "staging": staging, "backup": backup}));
     }
-    let store = state.data_dir.join("store");
     let order = resolver::resolve(&profile)?;
     let mut files = HashMap::new();
     let mut missing = Vec::new();
@@ -238,7 +248,7 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
         if !target.starts_with(&install) {
             paths.extend(managed_links(&target, &staging, &staging)?);
         }
-        for dest in alternate.keys().chain(previous_alternate.iter()) {
+        for dest in alternate.keys().chain(previous_alternate.keys()) {
             // Alternate-target links point into the store, not staging.
             if !paths.contains(dest)
                 && alternate_link(dest, &store).is_ok_and(|link| link.is_some())
@@ -252,6 +262,9 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
             }
             if alternate_state.exists() {
                 std::fs::remove_file(&alternate_state)?;
+            }
+            if alternate_backup.exists() {
+                std::fs::remove_file(&alternate_backup)?;
             }
         }
         return Ok(json!({"dry_run": !write, "links": paths}));
@@ -282,7 +295,7 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
     }
     if matches!(input.action, Action::HotDeploy) {
         ensure!(
-            alternate.is_empty(),
+            alternate.is_empty() && previous_alternate.is_empty(),
             "alternate-root mods require a normal deploy"
         );
         ensure!(
@@ -302,6 +315,7 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
         .iter()
         .map(|c| json!({"path": c.rel_path, "before": c.before, "after": c.after}))
         .collect::<Vec<_>>();
+    let mut steam_launch_options = None;
     if write {
         ensure!(missing.is_empty(), "missing mod artifacts: {missing:?}");
         if matches!(input.action, Action::HotDeploy) {
@@ -310,7 +324,6 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
             for dest in alternate.keys() {
                 alternate_link(dest, &store)?;
             }
-            remove_stale_alternate_links(&previous_alternate, &alternate, &store)?;
             // Prepare a new generation before replacing the one live links reference.
             std::fs::create_dir_all(&dir)?;
             let scratch = tempfile::tempdir_in(&dir)?;
@@ -323,22 +336,35 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
             }
             if staging.exists() {
                 std::fs::rename(&staging, &backup)?;
+                modde_core::library::atomic_json(&alternate_backup, &previous_alternate)?;
+            } else if alternate_backup.try_exists()? {
+                std::fs::remove_file(&alternate_backup)?;
             }
             std::fs::rename(&farm.staging_dir, &staging)?;
             plugin.deploy_to_install_at(&staging, &install, prefix)?;
             plugin.post_deploy_at(&install, prefix)?;
-            for (dest, source) in &alternate {
-                install_alternate_link(dest, source, &store).await?;
+            let launcher = modde_sources::wabbajack::runner::configure_wine_overrides(
+                &profile.game_id,
+                &install,
+                &staging,
+                Some(state.db()),
+            )
+            .await?;
+            if let Some(modde_games::launcher::WineOverrideReport::SteamInstruction {
+                override_value,
+            }) = launcher.wine_overrides
+            {
+                steam_launch_options =
+                    Some(format!("WINEDLLOVERRIDES=\"{override_value}\" %command%"));
             }
-            modde_core::library::atomic_json(
-                &alternate_state,
-                &alternate.keys().cloned().collect::<Vec<_>>(),
-            )?;
+            restore_alternate_links(&previous_alternate, &alternate, &store, &alternate_state)
+                .await?;
         }
     }
     Ok(
         json!({"dry_run": !write, "profile": profile.name, "target": target, "staging": staging,
-        "changes": changes, "alternate_targets": alternate, "missing_mods": missing}),
+        "changes": changes, "alternate_targets": alternate, "missing_mods": missing,
+        "steam_launch_options": steam_launch_options}),
     )
 }
 
@@ -386,24 +412,57 @@ async fn install_alternate_link(dest: &Path, source: &Path, store: &Path) -> Res
     Ok(())
 }
 
-fn read_alternate_state(path: &Path) -> Result<Vec<PathBuf>> {
+fn read_alternate_state(path: &Path, store: &Path) -> Result<BTreeMap<PathBuf, PathBuf>> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Links(BTreeMap<PathBuf, PathBuf>),
+        Destinations(Vec<PathBuf>),
+    }
+
     match std::fs::read(path) {
-        Ok(data) => serde_json::from_slice(&data)
-            .with_context(|| format!("invalid alternate-target state {}", path.display())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Ok(data) => match serde_json::from_slice(&data)
+            .with_context(|| format!("invalid alternate-target state {}", path.display()))?
+        {
+            Saved::Links(links) => Ok(links),
+            // Older deployments recorded only destinations. Recover their links
+            // while that generation is still live.
+            Saved::Destinations(destinations) => Ok(destinations
+                .into_iter()
+                .filter_map(|dest| {
+                    let source = alternate_link(&dest, store).ok().flatten()?;
+                    Some((dest, source))
+                })
+                .collect()),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(error) => Err(error.into()),
     }
 }
 
+async fn restore_alternate_links(
+    previous: &BTreeMap<PathBuf, PathBuf>,
+    restored: &BTreeMap<PathBuf, PathBuf>,
+    store: &Path,
+    state: &Path,
+) -> Result<()> {
+    for (dest, source) in restored {
+        install_alternate_link(dest, source, store).await?;
+    }
+    remove_stale_alternate_links(previous, restored, store)?;
+    modde_core::library::atomic_json(state, restored)?;
+    Ok(())
+}
+
 /// Remove owned alternate-target links that the new deployment no longer uses.
 fn remove_stale_alternate_links(
-    previous: &[PathBuf],
+    previous: &BTreeMap<PathBuf, PathBuf>,
     current: &BTreeMap<PathBuf, PathBuf>,
     store: &Path,
 ) -> Result<()> {
-    for dest in previous {
+    for (dest, source) in previous {
         if !current.contains_key(dest)
-            && alternate_link(dest, store).is_ok_and(|link| link.is_some())
+            && alternate_link(dest, store).is_ok_and(|link| link.as_ref() == Some(source))
         {
             std::fs::remove_file(dest)?;
         }
@@ -713,9 +772,38 @@ mod tests {
             std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
             modde_core::fs::symlink_async(&old, dest).await.unwrap();
         }
+        let previous = BTreeMap::from([(stale.clone(), old.clone()), (kept.clone(), old.clone())]);
         let current = BTreeMap::from([(kept.clone(), old)]);
-        remove_stale_alternate_links(&[stale.clone(), kept.clone()], &current, &store).unwrap();
+        remove_stale_alternate_links(&previous, &current, &store).unwrap();
         assert!(!stale.exists());
         assert!(kept.is_symlink());
+    }
+
+    #[tokio::test]
+    async fn alternate_rollback_restores_replaced_link_and_removes_new_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let store = root.join("store");
+        let shared = root.join("config.ini");
+        let added = root.join("new.ini");
+        let old = store.join("old/config.ini");
+        let new = store.join("new/config.ini");
+        let state = root.join("alternate-targets.json");
+        let backup = root.join("alternate-targets.bak.json");
+        install_alternate_link(&shared, &old, &store).await.unwrap();
+        modde_core::library::atomic_json(&state, &[&shared]).unwrap();
+        let original = read_alternate_state(&state, &store).unwrap();
+        modde_core::library::atomic_json(&backup, &original).unwrap();
+        let next = BTreeMap::from([(shared.clone(), new.clone()), (added.clone(), new)]);
+        restore_alternate_links(&original, &next, &store, &state)
+            .await
+            .unwrap();
+        let current = read_alternate_state(&state, &store).unwrap();
+        let restored = read_alternate_state(&backup, &store).unwrap();
+        restore_alternate_links(&current, &restored, &store, &state)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_link(shared).unwrap(), old);
+        assert!(!added.is_symlink());
     }
 }

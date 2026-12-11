@@ -464,7 +464,7 @@ async fn install(state: &State, input: InstallInput) -> Result<Value> {
 
 pub(super) enum NexusArtifact {
     Processed,
-    CollectionRaw,
+    CollectionAnalyzed,
 }
 
 pub(super) fn nexus_artifact_id(
@@ -473,10 +473,10 @@ pub(super) fn nexus_artifact_id(
     file_id: NexusFileId,
     variant: NexusArtifact,
 ) -> String {
-    // Neither variant may reuse the old, ambiguous cache namespace.
+    // Do not reuse the ambiguous legacy or raw collection namespaces.
     let prefix = match variant {
         NexusArtifact::Processed => "nexus-processed",
-        NexusArtifact::CollectionRaw => "nexus-collection-raw",
+        NexusArtifact::CollectionAnalyzed => "nexus-collection-analyzed",
     };
     format!("{prefix}_{domain}_{mod_id}_{file_id}")
 }
@@ -655,15 +655,9 @@ mod tests {
         let store = temp.path().join("store");
         let game = GameId::from("unknown-game");
         let (mod_id, file_id) = (NexusModId::from(1), NexusFileId::from(2));
-        let raw = store.join(nexus_artifact_id(
-            "test",
-            mod_id,
-            file_id,
-            NexusArtifact::CollectionRaw,
-        ));
-        super::super::nexus::stage_collection_archive(&store, &archive, &raw)
-            .await
-            .unwrap();
+        let raw = store.join("nexus-collection-raw_test_1_2");
+        std::fs::create_dir_all(raw.join("Wrapper")).unwrap();
+        std::fs::write(raw.join("Wrapper/mod.dll"), b"mod data").unwrap();
         let legacy = store.join("test_1_2");
         std::fs::create_dir(&legacy).unwrap();
         std::fs::write(legacy.join("mod.dll"), b"legacy raw bytes").unwrap();
