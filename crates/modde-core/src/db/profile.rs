@@ -179,9 +179,6 @@ impl ModdeDb {
 
     /// Update an existing profile (identified by name + `game_id`).
     pub async fn update_profile(&self, profile: &Profile) -> Result<()> {
-        let (source_type, source_data) = encode_source(&profile.source);
-        let load_order_lock = encode_lock(profile.load_order_lock.as_ref());
-
         let profile_id = self
             .db
             .fetch_optional(
@@ -197,19 +194,56 @@ impl ModdeDb {
         // Replacing mods and rules is delete-then-insert; a failed insert must
         // not leave the profile emptied.
         let mut tx = self.db.begin().await?;
-        tx.execute(
-            "UPDATE profiles SET source_type = ?, source_data = ?, overrides = ?,
+        Self::write_profile(&mut tx, profile_id, profile).await?;
+        tx.commit().await
+    }
+
+    /// Publish an installed mod and its manifest together with the profile.
+    /// When replacing an artifact, move its exclusions and retire its manifest
+    /// in this profile only.
+    pub async fn update_profile_with_install(
+        &self,
+        profile: &Profile,
+        mod_id: &ModId,
+        previous_mod_id: Option<&ModId>,
+        plan: &InstallPlan,
+    ) -> Result<()> {
+        let profile_id = profile.id.ok_or_else(|| {
+            CoreError::ProfileNotFound(format!("{} (game: {})", profile.name, profile.game_id))
+        })?;
+        let mut tx = self.db.begin().await?;
+        Self::write_profile(&mut tx, profile_id, profile).await?;
+        if let Some(previous) = previous_mod_id.filter(|previous| *previous != mod_id) {
+            Self::move_hidden_files(&mut tx, profile_id, previous, mod_id).await?;
+            Self::delete_installed_files(&mut tx, profile_id, previous).await?;
+        }
+        Self::write_install(&mut tx, profile_id, mod_id, plan, InstallStatus::Installed).await?;
+        tx.commit().await
+    }
+
+    async fn write_profile(tx: &mut DbTx<'_>, profile_id: i64, profile: &Profile) -> Result<()> {
+        let (source_type, source_data) = encode_source(&profile.source);
+        let load_order_lock = encode_lock(profile.load_order_lock.as_ref());
+        let updated = tx
+            .execute(
+                "UPDATE profiles SET source_type = ?, source_data = ?, overrides = ?,
                     load_order_lock = ?, updated_at = {NOW}
-             WHERE id = ?",
-            &vals![
-                source_type,
-                source_data,
-                profile.overrides.to_string_lossy().to_string(),
-                load_order_lock,
-                profile_id,
-            ],
-        )
-        .await?;
+                 WHERE id = ?",
+                &vals![
+                    source_type,
+                    source_data,
+                    profile.overrides.to_string_lossy().to_string(),
+                    load_order_lock,
+                    profile_id,
+                ],
+            )
+            .await?;
+        if updated == 0 {
+            return Err(CoreError::ProfileNotFound(format!(
+                "{} (game: {})",
+                profile.name, profile.game_id
+            )));
+        }
         tx.execute(
             "DELETE FROM profile_mods WHERE profile_id = ?",
             &vals![profile_id],
@@ -221,10 +255,9 @@ impl ModdeDb {
         )
         .await?;
 
-        Self::insert_mods(&mut tx, profile_id, &profile.mods).await?;
-        Self::insert_rules(&mut tx, profile_id, &profile.load_order_rules).await?;
-        Self::insert_profile_state_snapshot(&mut tx, profile_id, profile).await?;
-        tx.commit().await
+        Self::insert_mods(tx, profile_id, &profile.mods).await?;
+        Self::insert_rules(tx, profile_id, &profile.load_order_rules).await?;
+        Self::insert_profile_state_snapshot(tx, profile_id, profile).await
     }
 
     /// Persist the profile mod state used by `modde doctor` for recent diffs.

@@ -575,7 +575,7 @@ async fn install(state: &State, input: InstallInput) -> Result<Value> {
             "artifact already belongs to profile"
         );
         profile.mods.push(entry.clone());
-        persist_install(state, &profile, &entry.mod_id, &plan).await?;
+        persist_install(state, &profile, &entry.mod_id, None, &plan).await?;
     }
     Ok(json!({"dry_run": dry_run, "profile": profile.name, "mod": entry, "plan": plan}))
 }
@@ -584,17 +584,17 @@ async fn persist_install(
     state: &State,
     profile: &Profile,
     mod_id: &str,
+    previous_mod_id: Option<&str>,
     plan: &installer::InstallPlan,
 ) -> Result<()> {
-    let profile_id = profile.id.context("profile has no database ID")?;
-    state.profiles.update(profile).await?;
+    let previous_mod_id = previous_mod_id.map(ModId::from);
     state
         .db()
-        .record_install(
-            profile_id,
+        .update_profile_with_install(
+            profile,
             &ModId::from(mod_id),
+            previous_mod_id.as_ref(),
             plan,
-            InstallStatus::Installed,
         )
         .await
         .context("persist executed install manifest")
@@ -811,13 +811,23 @@ async fn updates(state: &State, input: UpdatesInput) -> Result<Value> {
         Ok::<_, anyhow::Error>((result, _guard))
     })
     .await??;
+    persist_update(state, &mut profile, index, &entry, &plan).await?;
+    Ok(json!({"applied": true, "mod": entry}))
+}
+
+async fn persist_update(
+    state: &State,
+    profile: &mut Profile,
+    index: usize,
+    entry: &EnabledMod,
+    plan: &installer::InstallPlan,
+) -> Result<()> {
     ensure!(
         !profile.mods.iter().any(|m| m.mod_id == entry.mod_id),
         "target file already belongs to profile"
     );
-    profile.mods[index] = entry.clone();
-    persist_install(state, &profile, &entry.mod_id, &plan).await?;
-    Ok(json!({"applied": true, "mod": entry}))
+    let previous = std::mem::replace(&mut profile.mods[index], entry.clone());
+    persist_install(state, profile, &entry.mod_id, Some(&previous.mod_id), plan).await
 }
 
 #[cfg(test)]
@@ -934,6 +944,135 @@ mod tests {
             assert_eq!(files[0].rel_path, "__dll_overlay__/mod.dll");
             assert_eq!(files[0].origin_rel_path, "Wrapper/mod.dll");
             assert_eq!(files[0].size, 8);
+        }
+    }
+
+    #[tokio::test]
+    async fn nexus_update_moves_hidden_files_and_manifest_only_in_selected_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let server = ModdeMcpServer::with_settings(
+            modde_core::settings::AppSettings::default(),
+            temp.path().join("db.sqlite"),
+        )
+        .await
+        .unwrap();
+        let state = &server.state;
+        let db = state.db();
+        let archive = temp.path().join("mod.zip");
+        write_dll_archive(&archive);
+        let store = state.data_dir.join("store");
+        let game = GameId::from("unknown-game");
+        let stage_file = |file_id| {
+            let file_id = NexusFileId::from(file_id);
+            let entry = EnabledMod {
+                mod_id: nexus_artifact_id("test", 1.into(), file_id, NexusArtifact::Processed),
+                nexus_mod_id: Some(1.into()),
+                nexus_file_id: Some(file_id),
+                nexus_game_domain: Some("test".into()),
+                enabled: true,
+                ..EnabledMod::default()
+            };
+            stage(&store, &game, entry, &archive, None, false).unwrap()
+        };
+        let (old, old_plan) = stage_file(2_u64);
+        let (new, new_plan) = stage_file(3_u64);
+        let old_id = ModId::from(old.mod_id.as_str());
+        let new_id = ModId::from(new.mod_id.as_str());
+        let path = "__dll_overlay__/mod.dll";
+        let mut selected =
+            fixture_profile(state, game.as_str(), "selected", vec![old.clone()]).await;
+        let other = fixture_profile(state, game.as_str(), "other", vec![old]).await;
+        let selected_id = selected.id.unwrap();
+        let other_id = other.id.unwrap();
+        for profile in [&selected, &other] {
+            persist_install(state, profile, old_id.as_str(), None, &old_plan)
+                .await
+                .unwrap();
+        }
+        db.hide_file(selected_id, &old_id, path).await.unwrap();
+        db.hide_file(other_id, &old_id, "other-exclusion")
+            .await
+            .unwrap();
+
+        // A manifest write failure must roll back the profile and both metadata changes.
+        let mut invalid_plan = new_plan.clone();
+        invalid_plan
+            .staged_files
+            .push(new_plan.staged_files[0].clone());
+        let mut rejected = selected.clone();
+        assert!(
+            persist_update(state, &mut rejected, 0, &new, &invalid_plan)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            db.load_profile_by_id(selected_id).await.unwrap().mods[0].mod_id,
+            old_id.as_str()
+        );
+        assert_eq!(
+            db.installed_files_for_mod(selected_id, &old_id)
+                .await
+                .unwrap(),
+            old_plan.staged_files
+        );
+        let hidden = super::super::deploy::hidden(state, &selected)
+            .await
+            .unwrap();
+        assert_eq!(hidden, [(old_id.to_string(), path.to_owned())].into());
+
+        persist_update(state, &mut selected, 0, &new, &new_plan)
+            .await
+            .unwrap();
+        assert!(
+            db.installed_files_for_mod(selected_id, &old_id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            db.list_hidden_files_for_mod(selected_id, &old_id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            db.list_hidden_files_for_mod(other_id, &old_id)
+                .await
+                .unwrap(),
+            ["other-exclusion"],
+        );
+        for (profile_id, artifact, expected_files, visible) in [
+            (selected_id, &new_id, &new_plan.staged_files, false),
+            (other_id, &old_id, &old_plan.staged_files, true),
+        ] {
+            let profile = db.load_profile_by_id(profile_id).await.unwrap();
+            assert_eq!(profile.mods[0].mod_id, artifact.as_str());
+            let files = db
+                .installed_files_for_mod(profile_id, artifact)
+                .await
+                .unwrap();
+            assert_eq!(&files, expected_files);
+            let mod_files = [(
+                artifact.clone(),
+                files
+                    .into_iter()
+                    .map(|file| {
+                        let source = store.join(artifact.as_str()).join(&file.rel_path);
+                        (file.rel_path, source)
+                    })
+                    .collect(),
+            )]
+            .into();
+            let hidden = super::super::deploy::hidden(state, &profile).await.unwrap();
+            let farm = modde_core::vfs::SymlinkFarm::build(
+                &profile.name,
+                &modde_core::resolver::resolve(&profile).unwrap(),
+                &mod_files,
+                None,
+                Some(&hidden),
+            )
+            .unwrap();
+            assert_eq!(farm.links.contains_key(path), visible);
         }
     }
 

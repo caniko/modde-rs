@@ -59,6 +59,28 @@ impl ModdeDb {
             .await
     }
 
+    pub(super) async fn move_hidden_files(
+        tx: &mut DbTx<'_>,
+        profile_id: i64,
+        previous: &ModId,
+        next: &ModId,
+    ) -> Result<()> {
+        tx.execute(
+            "INSERT INTO hidden_files (profile_id, mod_id, rel_path, hidden_at)
+             SELECT profile_id, ?, rel_path, hidden_at FROM hidden_files
+             WHERE profile_id = ? AND mod_id = ?
+             ON CONFLICT(profile_id, mod_id, rel_path) DO NOTHING",
+            &vals![next, profile_id, previous],
+        )
+        .await?;
+        tx.execute(
+            "DELETE FROM hidden_files WHERE profile_id = ? AND mod_id = ?",
+            &vals![profile_id, previous],
+        )
+        .await?;
+        Ok(())
+    }
+
     // ── Plugin Order ─────────────────────────────────────────────
 
     /// Set the plugin order for a profile (replaces any existing order).
@@ -323,9 +345,19 @@ impl ModdeDb {
         plan: &InstallPlan,
         status: InstallStatus,
     ) -> Result<()> {
-        let method_toml = encode_install_method(&plan.method)?;
         let mut tx = self.db.begin().await?;
+        Self::write_install(&mut tx, profile_id, mod_id, plan, status).await?;
+        tx.commit().await
+    }
 
+    pub(super) async fn write_install(
+        tx: &mut DbTx<'_>,
+        profile_id: i64,
+        mod_id: &ModId,
+        plan: &InstallPlan,
+        status: InstallStatus,
+    ) -> Result<()> {
+        let method_toml = encode_install_method(&plan.method)?;
         tx.execute(
             "UPDATE profile_mods
                 SET install_method = ?, source_archive_hash = ?, install_status = ?
@@ -340,15 +372,21 @@ impl ModdeDb {
         )
         .await?;
 
+        Self::delete_installed_files(tx, profile_id, mod_id).await?;
+        Self::insert_installed_files(tx, profile_id, mod_id.as_str(), &plan.staged_files).await
+    }
+
+    pub(super) async fn delete_installed_files(
+        tx: &mut DbTx<'_>,
+        profile_id: i64,
+        mod_id: &ModId,
+    ) -> Result<()> {
         tx.execute(
             "DELETE FROM installed_mod_files WHERE profile_id = ? AND mod_id = ?",
             &vals![profile_id, mod_id],
         )
         .await?;
-
-        Self::insert_installed_files(&mut tx, profile_id, mod_id.as_str(), &plan.staged_files)
-            .await?;
-        tx.commit().await
+        Ok(())
     }
 
     pub(super) async fn insert_installed_files(
@@ -411,11 +449,7 @@ impl ModdeDb {
     ) -> Result<Vec<StagedFile>> {
         let files = self.installed_files_for_mod(profile_id, mod_id).await?;
         let mut tx = self.db.begin().await?;
-        tx.execute(
-            "DELETE FROM installed_mod_files WHERE profile_id = ? AND mod_id = ?",
-            &vals![profile_id, mod_id],
-        )
-        .await?;
+        Self::delete_installed_files(&mut tx, profile_id, mod_id).await?;
         tx.execute(
             "DELETE FROM profile_mods WHERE profile_id = ? AND mod_id = ?",
             &vals![profile_id, mod_id],
