@@ -377,7 +377,7 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
                 modde_games::patcher::owned_output_links(state.db(), &profile, &target).await?,
             );
         }
-        if write {
+        let steam_launch_options = if write {
             std::fs::create_dir_all(&dir)?;
             let scratch = tempfile::tempdir_in(&dir)?;
             if legacy {
@@ -399,6 +399,8 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
             plugin
                 .post_deploy_at(&install, prefix)
                 .context("post-deployment hook failed after restoring the previous generation")?;
+            let steam_launch_options =
+                configure_launcher_for_deploy(state, &profile, &install, &staging).await?;
             if let Err(error) = refresh_patchers().await {
                 // A failed pipeline can reproject its backup from the newer generation.
                 let cleanup = async {
@@ -412,10 +414,14 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
                     .with_context(|| format!("{error:#}; could not remove stale patcher links"))?;
                 return Err(error);
             }
-        }
+            steam_launch_options
+        } else {
+            None
+        };
         return Ok(
             json!({"dry_run": !write, "staging": staging, "backup": previous,
-            "replaced_links": replaced_links(&normal, &live_alternate, &restored)}),
+            "replaced_links": replaced_links(&normal, &live_alternate, &restored),
+            "steam_launch_options": steam_launch_options}),
         );
     }
     let active_staging = if !staging.is_dir() && legacy_live {
@@ -1625,6 +1631,76 @@ mod tests {
                 assert_eq!(std::fs::read(game.join(dll)).unwrap(), b"packaged proxy");
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn rollback_returns_steam_options_for_the_restored_proxy_dll() {
+        let game_id = GameId::from("death-stranding-dc");
+        if modde_games::resolve_game_plugin(game_id.as_str()).is_none() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let steam = root.join("steamapps");
+        let game = steam.join("common/DEATH STRANDING DIRECTOR'S CUT");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(
+            steam.join("appmanifest_1850570.acf"),
+            r#""AppState" { "installdir" "DEATH STRANDING DIRECTOR'S CUT" }"#,
+        )
+        .unwrap();
+        let server = ModdeMcpServer::with_settings(
+            modde_core::settings::AppSettings::default(),
+            root.join("db.sqlite"),
+        )
+        .await
+        .unwrap();
+        let state = &server.state;
+        let mut profile =
+            super::super::profiles::new_profile(state, "fixture".into(), game_id.clone()).unwrap();
+        profile.id = Some(state.profiles.create(&profile).await.unwrap());
+        let run = async |action, dry_run| {
+            deploy(
+                state,
+                DeployInput {
+                    action,
+                    game_id: Some(game_id.to_string()),
+                    profile: Some("fixture".into()),
+                    game_dir: Some(game.clone()),
+                    prefix: None,
+                    dry_run,
+                },
+            )
+            .await
+            .unwrap()
+        };
+
+        for dll in ["version", "winmm"] {
+            let artifact = root.join("store").join(dll).join("__dll_overlay__");
+            std::fs::create_dir_all(&artifact).unwrap();
+            std::fs::write(artifact.join(format!("{dll}.dll")), dll).unwrap();
+            profile.mods = vec![modde_core::profile::EnabledMod {
+                mod_id: dll.into(),
+                enabled: true,
+                ..Default::default()
+            }];
+            state.profiles.update(&profile).await.unwrap();
+            assert_eq!(
+                run(Action::Deploy, false).await["steam_launch_options"],
+                format!(r#"WINEDLLOVERRIDES="{dll}=n,b" %command%"#)
+            );
+        }
+        let old_proxy = game.join("version.dll");
+        let new_proxy = game.join("winmm.dll");
+        assert!(run(Action::Rollback, true).await["steam_launch_options"].is_null());
+        assert!(!old_proxy.is_symlink() && new_proxy.is_symlink());
+        assert_eq!(
+            run(Action::Rollback, false).await["steam_launch_options"],
+            r#"WINEDLLOVERRIDES="version=n,b" %command%"#
+        );
+        assert_eq!(std::fs::read(old_proxy).unwrap(), b"version");
+        assert!(!new_proxy.is_symlink());
     }
 
     #[tokio::test]
