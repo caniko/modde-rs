@@ -3,14 +3,14 @@
 //! emitting Home Manager configuration snippets for a chosen modlist.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use futures::{StreamExt as _, stream};
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncWriteExt as _;
 
 mod authored;
 mod hm;
+mod package;
 pub(crate) use authored::{authored_file_target, check_authored_file_available};
 pub use authored::{download_authored_file_to_path, parse_authored_files};
 pub use hm::{
@@ -18,9 +18,7 @@ pub use hm::{
     nix_sha256_sri, resolve_download_target, summarize_by_machine,
 };
 
-use authored::{
-    authored_files_download_target, download_authored_wabbajack_file, sanitize_file_name,
-};
+pub use package::{download_wabbajack_file, download_wabbajack_file_verified};
 
 #[cfg(test)]
 use authored::*;
@@ -120,6 +118,18 @@ pub struct CatalogFilter {
     pub include_down: bool,
 }
 
+pub(crate) struct GalleryEntry {
+    pub entry: WabbajackCatalogEntry,
+    pub package_hash: Option<u64>,
+    pub nexus_collection_url: Option<String>,
+    pub listed: bool,
+}
+
+pub(super) struct Gallery {
+    pub entries: Vec<GalleryEntry>,
+    pub unavailable_repositories: usize,
+}
+
 #[derive(Debug, Deserialize)]
 struct OfficialEntry {
     title: String,
@@ -133,6 +143,8 @@ struct OfficialEntry {
     force_down: bool,
     links: OfficialLinks,
     download_metadata: Option<OfficialDownloadMetadata>,
+    #[serde(default)]
+    utility_list: bool,
     version: Option<String>,
 }
 
@@ -147,11 +159,21 @@ struct OfficialLinks {
     discord_url: Option<String>,
     #[serde(rename = "websiteURL")]
     website_url: Option<String>,
+    #[serde(rename = "nexusCollection")]
+    nexus_collection: Option<NexusCollectionLink>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NexusCollectionLink {
+    slug: Option<String>,
+    domain_name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct OfficialDownloadMetadata {
+    hash: Option<String>,
     size: Option<u64>,
     number_of_archives: Option<u64>,
     size_of_archives: Option<u64>,
@@ -179,17 +201,13 @@ pub async fn fetch_catalog(
 ) -> Result<Vec<WabbajackCatalogEntry>> {
     let mut entries = Vec::new();
     if source.includes_official() {
-        let body = client
-            .get(REPOSITORIES_URL)
-            .send()
-            .await
-            .context("failed to fetch Wabbajack repository index")?
-            .error_for_status()
-            .context("Wabbajack repository index returned an error")?
-            .text()
-            .await
-            .context("failed to read Wabbajack repository index")?;
-        entries.extend(fetch_repository_catalogs(client, &body).await?);
+        entries.extend(
+            fetch_gallery(client)
+                .await?
+                .entries
+                .into_iter()
+                .map(|row| row.entry),
+        );
     }
     if source.includes_authored() {
         let body = client
@@ -219,6 +237,16 @@ pub fn parse_repository_catalog(
     repository_name: Option<&str>,
     input: &str,
 ) -> Result<Vec<WabbajackCatalogEntry>> {
+    Ok(parse_gallery_repository(repository_name, input)?
+        .into_iter()
+        .map(|row| row.entry)
+        .collect())
+}
+
+pub(super) fn parse_gallery_repository(
+    repository_name: Option<&str>,
+    input: &str,
+) -> Result<Vec<GalleryEntry>> {
     let raw: Vec<OfficialEntry> =
         serde_json::from_str(input).context("failed to parse Wabbajack modlist catalog JSON")?;
     Ok(raw
@@ -232,61 +260,103 @@ pub fn parse_repository_catalog(
             {
                 tags.push("has-description".to_string());
             }
-            Some(WabbajackCatalogEntry {
-                title: entry.title,
-                game: entry.game,
-                author: entry.author,
-                version: entry.version,
-                tags,
-                image_url: entry.links.image,
-                readme_url: entry.links.readme,
-                download_url,
-                repository_name: repository_name.map(ToString::to_string),
-                machine_url: entry.links.machine_url,
-                discord_url: entry.links.discord_url,
-                website_url: entry.links.website_url,
-                official: entry.official.unwrap_or(false),
-                nsfw: entry.nsfw.unwrap_or(false),
-                force_down: entry.force_down,
-                size: entry
-                    .download_metadata
-                    .map_or_else(Default::default, Into::into),
-                source: CatalogEntrySource::Official,
+            let package_hash = entry
+                .download_metadata
+                .as_ref()
+                .and_then(|metadata| metadata.hash.as_deref())
+                .and_then(modde_core::manifest::wabbajack::parse_b64_hash);
+            let nexus_collection_url = entry.links.nexus_collection.and_then(|link| {
+                Some(format!(
+                    "https://www.nexusmods.com/{}/collections/{}",
+                    link.domain_name?, link.slug?
+                ))
+            });
+            Some(GalleryEntry {
+                package_hash,
+                nexus_collection_url,
+                listed: !entry.utility_list && repository_name != Some("wj-unlisted"),
+                entry: WabbajackCatalogEntry {
+                    title: entry.title,
+                    game: entry.game,
+                    author: entry.author,
+                    version: entry.version,
+                    tags,
+                    image_url: entry.links.image,
+                    readme_url: entry.links.readme,
+                    download_url,
+                    repository_name: repository_name.map(ToString::to_string),
+                    machine_url: entry.links.machine_url,
+                    discord_url: entry.links.discord_url,
+                    website_url: entry.links.website_url,
+                    official: entry.official.unwrap_or(false),
+                    nsfw: entry.nsfw.unwrap_or(false),
+                    force_down: entry.force_down,
+                    size: entry
+                        .download_metadata
+                        .map_or_else(Default::default, Into::into),
+                    source: CatalogEntrySource::Official,
+                },
             })
         })
         .collect())
 }
 
-async fn fetch_repository_catalogs(
-    client: &reqwest::Client,
-    repositories_json: &str,
-) -> Result<Vec<WabbajackCatalogEntry>> {
-    let repositories = parse_repositories(repositories_json)?;
+pub(super) async fn fetch_gallery(client: &reqwest::Client) -> Result<Gallery> {
+    let body = client
+        .get(REPOSITORIES_URL)
+        .send()
+        .await
+        .context("failed to fetch Wabbajack repository index")?
+        .error_for_status()
+        .context("Wabbajack repository index returned an error")?
+        .text()
+        .await?;
+    let mut repositories = parse_repositories(&body)?;
+    if !repositories
+        .values()
+        .any(|url| url == OFFICIAL_MODLISTS_URL)
+    {
+        repositories.insert("wj-featured".into(), OFFICIAL_MODLISTS_URL.into());
+    }
+    let mut repositories: Vec<_> = repositories.into_iter().collect();
+    repositories.sort_unstable_by(|(a, a_url), (b, b_url)| {
+        (a_url != OFFICIAL_MODLISTS_URL, a).cmp(&(b_url != OFFICIAL_MODLISTS_URL, b))
+    });
     let mut entries = Vec::new();
-    for (repository_name, url) in repositories {
-        let body = match client.get(&url).send().await {
-            Ok(response) => match response.error_for_status() {
-                Ok(response) => response.text().await.with_context(|| {
-                    format!("failed to read Wabbajack repository catalog '{repository_name}'")
-                })?,
-                Err(err) => {
-                    tracing::warn!(%repository_name, %url, "Wabbajack repository catalog returned an error: {err}");
-                    continue;
-                }
-            },
-            Err(err) => {
-                tracing::warn!(%repository_name, %url, "failed to fetch Wabbajack repository catalog: {err}");
-                continue;
-            }
-        };
-        match parse_repository_catalog(Some(&repository_name), &body) {
-            Ok(mut parsed) => entries.append(&mut parsed),
-            Err(err) => {
-                tracing::warn!(%repository_name, %url, "failed to parse Wabbajack repository catalog: {err}");
+    let mut unavailable_repositories = 0;
+    let count = repositories.len();
+    let mut fetches = stream::iter(repositories.into_iter().map(|(name, url)| async move {
+        let rows = async {
+            let body = client
+                .get(&url)
+                .send()
+                .await?
+                .error_for_status()?
+                .text()
+                .await?;
+            parse_gallery_repository(Some(&name), &body)
+        }
+        .await;
+        (name, url, rows)
+    }))
+    .buffered(12);
+    while let Some((name, url, rows)) = fetches.next().await {
+        match rows {
+            Ok(mut rows) => entries.append(&mut rows),
+            Err(error) => {
+                unavailable_repositories += 1;
+                tracing::warn!(repository = %name, %url, %error, "Wabbajack repository unavailable");
             }
         }
     }
-    Ok(entries)
+    anyhow::ensure!(
+        unavailable_repositories < count,
+        "no Wabbajack repository could be loaded"
+    );
+    Ok(Gallery {
+        entries,
+        unavailable_repositories,
+    })
 }
 
 pub fn deduplicate_entries(entries: Vec<WabbajackCatalogEntry>) -> Vec<WabbajackCatalogEntry> {
@@ -361,7 +431,7 @@ pub fn filter_entries(
         .collect()
 }
 
-fn normalized_game_key(game: &str) -> String {
+pub(crate) fn normalized_game_key(game: &str) -> String {
     modde_games::normalize_wabbajack_game(game)
         .unwrap_or(game)
         .to_ascii_lowercase()
@@ -383,45 +453,6 @@ pub fn find_entry<'a>(
                 })
             || entry.title.eq_ignore_ascii_case(url_or_machine)
     })
-}
-
-pub async fn download_wabbajack_file(
-    client: &reqwest::Client,
-    url: &str,
-    output_dir: &Path,
-) -> Result<PathBuf> {
-    if let Some((base_url, munged_name)) = authored_files_download_target(url) {
-        return download_authored_wabbajack_file(client, &munged_name, &base_url, output_dir)
-            .await
-            .with_context(|| format!("failed to download Wabbajack authored-files archive {url}"));
-    }
-
-    let file_name = url
-        .rsplit('/')
-        .next()
-        .filter(|name| !name.is_empty())
-        .map(sanitize_file_name)
-        .unwrap_or_else(|| "modlist.wabbajack".to_string());
-    let dest = output_dir.join(file_name);
-    if let Some(parent) = dest.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-
-    let mut resp = client
-        .get(url)
-        .send()
-        .await
-        .with_context(|| format!("failed to download {url}"))?
-        .error_for_status()
-        .with_context(|| format!("download returned an error for {url}"))?;
-    let mut file = tokio::fs::File::create(&dest)
-        .await
-        .with_context(|| format!("failed to create {}", dest.display()))?;
-    while let Some(chunk) = resp.chunk().await? {
-        file.write_all(&chunk).await?;
-    }
-    file.flush().await?;
-    Ok(dest)
 }
 
 #[cfg(test)]

@@ -10,8 +10,9 @@ use modde_core::manifest::wabbajack::{
 };
 use serde::Serialize;
 
-use super::runner::parse_wabbajack_manifest;
+use super::catalog::normalized_game_key;
 use super::staging::StagingStore;
+use super::update::candidate_staging_path;
 
 /// Inputs for a Wabbajack readiness assessment.
 #[derive(Debug, Clone)]
@@ -119,19 +120,32 @@ pub struct WabbajackStagingReport {
 pub async fn assess_wabbajack_readiness(
     options: WabbajackReadinessOptions,
 ) -> Result<WabbajackReadinessReport> {
-    let manifest = parse_wabbajack_manifest(&options.manifest_path)?;
-    assess_manifest_readiness(options, manifest).await
+    let path = options.manifest_path.clone();
+    let (manifest, _, package) = tokio::task::spawn_blocking(move || {
+        modde_core::manifest::wabbajack::read_wabbajack_package(&path)
+            .with_context(|| format!("inspect Wabbajack package {}", path.display()))
+    })
+    .await??;
+    let game_id = modde_core::resolver::GameId::from(normalized_game_key(&manifest.game));
+    let staging = candidate_staging_path(
+        &options.staging_root,
+        &game_id,
+        options.profile_name.as_deref().unwrap_or(&manifest.name),
+        &package,
+    )?;
+    assess_manifest_readiness(options, manifest, staging, None).await
 }
 
-async fn assess_manifest_readiness(
+pub(super) async fn assess_manifest_readiness(
     options: WabbajackReadinessOptions,
     manifest: WabbajackManifest,
+    staging_path: PathBuf,
+    verified_cache: Option<&std::collections::HashSet<u64>>,
 ) -> Result<WabbajackReadinessReport> {
     let profile_name = options
         .profile_name
         .clone()
         .unwrap_or_else(|| manifest.name.clone());
-    let staging_path = options.staging_root.join(&profile_name);
     let store = options.store_dir;
     let mut archive_states = BTreeMap::new();
     let mut archive_extensions = BTreeMap::new();
@@ -160,7 +174,10 @@ async fn assess_manifest_readiness(
 
         downloadable_archives += 1;
         let store_path = archive_store_path(&store, archive.hash);
-        if store_path.exists() {
+        if verified_cache.map_or_else(
+            || store_path.exists(),
+            |hashes| hashes.contains(&archive.hash),
+        ) {
             store_present += 1;
             continue;
         }
@@ -214,10 +231,7 @@ async fn assess_manifest_readiness(
         hard_blockers.push("RAR archives are present but this build does not enable `rar`".into());
     }
 
-    let nexus_required = manifest
-        .archives
-        .iter()
-        .any(|archive| matches!(archive.state, Some(ArchiveState::NexusDownloader { .. })));
+    let nexus_required = !missing_nexus_archives.is_empty();
     let nexus_available = options
         .nexus_credentials_available
         .unwrap_or_else(|| crate::nexus::auth::load_api_key().is_ok());
@@ -225,7 +239,6 @@ async fn assess_manifest_readiness(
         hard_blockers
             .push("Nexus archives are required, but no Nexus API key is configured".to_string());
     }
-
     if !manual_downloads.is_empty() {
         warnings.push(format!(
             "{} manual archive(s) must be downloaded and imported before install",

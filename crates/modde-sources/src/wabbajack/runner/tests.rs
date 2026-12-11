@@ -86,3 +86,143 @@ async fn deploy_honours_mo2_priority_and_enabled_flags() {
     deploy_mo2_to_game(&staging, &game, false).await.unwrap();
     assert_eq!(std::fs::read_to_string(&shared).unwrap(), "expansion");
 }
+
+fn test_package(key: char) -> modde_core::manifest::wabbajack::WabbajackPackageDigests {
+    modde_core::manifest::wabbajack::WabbajackPackageDigests {
+        package_sha256: key.to_string().repeat(64),
+        package_xxhash64_b64: String::new(),
+        modlist_json_sha256: String::new(),
+        package_size: 0,
+        manifest_id: "legacy-id".into(),
+    }
+}
+
+#[tokio::test]
+async fn tracked_update_prunes_only_unchanged_owned_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old");
+    let new = temp.path().join("new");
+    let game = temp.path().join("game");
+    let inventory_path = temp.path().join("state/deployment.json");
+    for (staging, files) in [
+        (
+            &old,
+            &[
+                ("obsolete.dll", "old"),
+                ("edited.ini", "original"),
+                ("Kept.dll", "v1"),
+            ][..],
+        ),
+        (&new, &[("kept.dll", "v2"), ("new.dll", "new")][..]),
+    ] {
+        let files_root = staging.join("mods/Example");
+        std::fs::create_dir_all(&files_root).unwrap();
+        for (name, body) in files {
+            std::fs::write(files_root.join(name), body).unwrap();
+        }
+    }
+    let old_package = test_package('a');
+    let new_package = test_package('b');
+    let old_inventory = deploy_mo2_to_game_tracked(&old, &game, &old_package, &inventory_path)
+        .await
+        .unwrap();
+    assert_eq!(
+        old_inventory.files[Path::new("Kept.dll")],
+        modde_core::hash::sha256_hex(b"v1")
+    );
+    std::fs::write(game.join("edited.ini"), b"user settings").unwrap();
+    std::fs::write(game.join("dxgi.dll"), b"OptiScaler").unwrap();
+    std::fs::create_dir_all(game.join("saves")).unwrap();
+    std::fs::write(game.join("saves/slot.dat"), b"user save").unwrap();
+    assert_eq!(
+        std::fs::read(old.join("mods/Example/edited.ini")).unwrap(),
+        b"original"
+    );
+
+    // A conflicting new staged file must not overwrite an unowned DLL or
+    // trigger cleanup of any previous files.
+    let collision = new.join("mods/Example/dxgi.dll");
+    std::fs::write(&collision, b"collision").unwrap();
+    let err = deploy_mo2_to_game_tracked(&new, &game, &new_package, &inventory_path)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("unowned game file dxgi.dll"));
+    assert!(game.join("obsolete.dll").exists());
+    std::fs::remove_file(collision).unwrap();
+
+    let inventory = deploy_mo2_to_game_tracked(&new, &game, &new_package, &inventory_path)
+        .await
+        .unwrap();
+    assert!(!game.join("obsolete.dll").exists());
+    for (name, expected) in [
+        ("edited.ini", "user settings"),
+        ("dxgi.dll", "OptiScaler"),
+        ("saves/slot.dat", "user save"),
+        ("Kept.dll", "v2"),
+        ("new.dll", "new"),
+    ] {
+        assert_eq!(std::fs::read_to_string(game.join(name)).unwrap(), expected);
+    }
+    assert!(!inventory.files.contains_key(Path::new("edited.ini")));
+    assert_eq!(inventory.package, new_package);
+    assert_eq!(
+        serde_json::from_slice::<modde_core::manifest::wabbajack::WabbajackDeploymentInventory>(
+            &std::fs::read(&inventory_path).unwrap()
+        )
+        .unwrap(),
+        inventory
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn tracked_cleanup_does_not_follow_replaced_parent_symlinks() {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old");
+    let new = temp.path().join("new");
+    let game = temp.path().join("game");
+    let outside = temp.path().join("outside");
+    let inventory = temp.path().join("deployment.json");
+    std::fs::create_dir_all(old.join("mods/A/owned")).unwrap();
+    std::fs::create_dir_all(new.join("mods/A")).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(old.join("mods/A/owned/file"), b"same bytes").unwrap();
+    std::fs::write(outside.join("file"), b"same bytes").unwrap();
+    deploy_mo2_to_game_tracked(&old, &game, &test_package('a'), &inventory)
+        .await
+        .unwrap();
+    std::fs::remove_dir_all(game.join("owned")).unwrap();
+    std::os::unix::fs::symlink(&outside, game.join("owned")).unwrap();
+    deploy_mo2_to_game_tracked(&new, &game, &test_package('b'), &inventory)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(outside.join("file")).unwrap(), b"same bytes");
+}
+
+#[tokio::test]
+async fn profile_redeploy_resolves_active_candidate_instead_of_legacy_staging() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("staging");
+    let game = temp.path().join("game");
+    let profile = "A Modlist";
+    let legacy = root.join(profile);
+    let game_id = GameId::from("cyberpunk2077");
+    std::fs::create_dir_all(legacy.join("mods/A")).unwrap();
+    std::fs::write(legacy.join("mods/A/legacy.txt"), b"legacy").unwrap();
+    std::fs::create_dir(&game).unwrap();
+    for (key, file) in [('a', "old.txt"), ('b', "current.txt")] {
+        let package = test_package(key);
+        let candidate = candidate_staging_path(&root, &game_id, profile, &package).unwrap();
+        std::fs::create_dir_all(candidate.join("mods/A")).unwrap();
+        std::fs::write(candidate.join("mods/A").join(file), [key as u8]).unwrap();
+        deployment::set_active_candidate(&legacy, game_id.clone(), Some(&game), package).unwrap();
+        deploy_mo2_to_game(&legacy, &game, false).await.unwrap();
+    }
+    assert_eq!(std::fs::read(game.join("current.txt")).unwrap(), b"b");
+    assert!(!game.join("old.txt").exists());
+    assert!(!game.join("legacy.txt").exists());
+    assert_eq!(
+        std::fs::read(legacy.join("mods/A/legacy.txt")).unwrap(),
+        b"legacy"
+    );
+}

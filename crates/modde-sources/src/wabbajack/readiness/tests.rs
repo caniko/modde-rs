@@ -169,15 +169,17 @@ async fn readiness_blocks_unknown_directive() {
 }
 
 #[tokio::test]
-async fn readiness_reports_staging_adopt() {
+async fn readiness_ignores_legacy_staging_and_reports_candidate_adoption() {
     let temp = tempdir().unwrap();
     let path = temp.path().join("staging.wabbajack");
     write_wabbajack(&path, &base_manifest());
     std::fs::create_dir_all(temp.path().join("staging/Test List")).unwrap();
 
-    let report = assess_wabbajack_readiness(test_options(&path, temp.path()))
-        .await
-        .unwrap();
+    let options = test_options(&path, temp.path());
+    let report = assess_wabbajack_readiness(options.clone()).await.unwrap();
+    assert_eq!(report.staging.layout_action, "create");
+    std::fs::create_dir_all(&report.staging.path).unwrap();
+    let report = assess_wabbajack_readiness(options).await.unwrap();
 
     assert_eq!(report.staging.layout_action, "adopt");
     assert!(
