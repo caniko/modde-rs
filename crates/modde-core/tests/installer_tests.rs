@@ -73,6 +73,30 @@ fn directory_mod_from_xml_uses_marker_id() {
 }
 
 #[test]
+fn directory_mod_from_xml_rejects_invalid_id_before_staging() {
+    let tmp = tempfile::tempdir().unwrap();
+    let extracted = tmp.path().join("extracted");
+    let store = tmp.path().join("store/bannerlord_mod");
+    let marker = extracted.join("SubModule.xml");
+    let xml = br#"<Module><Id value="Group/Module"/></Module>"#;
+    touch(&marker, xml);
+
+    let mut plan = plan(InstallMethod::DirectoryModFromXml {
+        marker: PathBuf::from("SubModule.xml"),
+        id_attr: "Id.value".into(),
+        fallback_name: Some("ValidFallback".into()),
+    });
+    let error = modde_core::installer::execute(&mut plan, &extracted, &store).unwrap_err();
+    assert!(matches!(
+        error,
+        modde_core::installer::InstallerError::Io(error)
+            if error.kind() == std::io::ErrorKind::InvalidInput
+    ));
+    assert!(!store.exists());
+    assert_eq!(std::fs::read(marker).unwrap(), xml);
+}
+
+#[test]
 fn multi_root_overlay_preserves_selected_roots() {
     let tmp = tempfile::tempdir().unwrap();
     let extracted = tmp.path().join("extracted");

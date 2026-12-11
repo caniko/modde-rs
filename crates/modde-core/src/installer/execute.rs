@@ -38,7 +38,7 @@ pub fn execute(
     } else {
         extracted_dir.join(strip)
     };
-    if !fomod {
+    if !fomod && !matches!(plan.method, InstallMethod::DirectoryModFromXml { .. }) {
         fs::create_dir_all(store_mod_dir)?;
     }
     let stage = |src: &Path, dest: &Path| stage_tree(src, dest, extracted_dir, store_mod_dir);
@@ -77,7 +77,7 @@ pub fn execute(
             let dir_name = read_xml_attr(&marker_path, id_attr)
                 .or_else(|| fallback_name.clone())
                 .unwrap_or_else(|| store_dir_name(store_mod_dir));
-            let nested = store_mod_dir.join(&dir_name);
+            let nested = store_mod_dir.join(module_directory_name(&dir_name)?);
             fs::create_dir_all(&nested)?;
             stage(&source_root, &nested)?
         }
@@ -365,6 +365,22 @@ fn store_dir_name(store_mod_dir: &Path) -> String {
         .to_string()
 }
 
+fn module_directory_name(name: &str) -> InstallerResult<&Path> {
+    let path = Path::new(name);
+    // Apply the same rules on Linux when staging for Wine as on Windows.
+    if name.contains(['/', '\\', ':', '\0'])
+        || name.ends_with(['.', ' '])
+        || !matches!(path.components().next(), Some(Component::Normal(_)))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "XML module directory name must be a single relative path component",
+        )
+        .into());
+    }
+    Ok(path)
+}
+
 fn read_xml_attr(path: &Path, attr: &str) -> Option<String> {
     let content = fs::read_to_string(path).ok()?;
     if let Some((element, attr)) = attr.split_once('.') {
@@ -396,6 +412,25 @@ mod tests {
         }
         let mut f = fs::File::create(p).unwrap();
         f.write_all(body).unwrap();
+    }
+
+    #[test]
+    fn module_directory_name_requires_one_relative_path_component() {
+        for name in [
+            "",
+            ".",
+            "..",
+            "Module/Submodule",
+            r"Module\Submodule",
+            "C:Module",
+            "Module.",
+        ] {
+            assert!(module_directory_name(name).is_err(), "{name:?}");
+        }
+        assert_eq!(
+            module_directory_name("Shared_Module-1.0").unwrap(),
+            Path::new("Shared_Module-1.0")
+        );
     }
 
     #[test]
