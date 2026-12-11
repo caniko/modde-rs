@@ -369,6 +369,13 @@ async fn rollback_refreshes_generated_state_in_the_selected_prefix() {
     std::fs::write(&pak, b"restored mod").unwrap();
     std::os::unix::fs::symlink(pak, previous.join("Restored.pak")).unwrap();
     let mods = prefix.join("drive_c/users/steamuser/AppData/Local/Larian Studios/Baldur's Gate 3");
+    let replaced = store.join("Replaced.pak");
+    std::fs::write(&replaced, b"live mod").unwrap();
+    let staged = current.join("Replaced.pak");
+    std::os::unix::fs::symlink(replaced, &staged).unwrap();
+    let live = mods.join("Mods/Replaced.pak");
+    std::fs::create_dir_all(live.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&staged, &live).unwrap();
     let settings = mods.join("PlayerProfiles/Public/modsettings.lsx");
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     std::fs::write(&settings, "newer generation").unwrap();
@@ -385,7 +392,10 @@ async fn rollback_refreshes_generated_state_in_the_selected_prefix() {
                 "newer generation"
             );
             assert!(previous.is_dir());
+            assert_eq!(std::fs::read(&live).unwrap(), b"live mod");
         } else {
+            assert!(!live.is_symlink());
+            assert_eq!(std::fs::read(&staged).unwrap(), b"live mod");
             assert!(
                 std::fs::read_to_string(&settings)
                     .unwrap()

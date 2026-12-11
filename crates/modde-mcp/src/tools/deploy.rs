@@ -211,13 +211,12 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
         modde_games::resolve_game_plugin(profile.game_id.as_str()).context("unsupported game")?;
     let (install, prefix) =
         deploy_installation(state, &profile.game_id, input.game_dir, input.prefix).await?;
+    let prefix = prefix
+        .map(|path| std::path::absolute(path).map(|p| modde_core::library::normalized_path(&p)))
+        .transpose()?;
     let prefix = prefix.as_deref();
     let target = plugin.mod_root_at(&install, prefix)?;
-    let dir = state.data_dir.join("profiles").join(&profile.name);
-    let staging = dir.join("staging");
-    let backup = dir.join("staging.bak");
-    let alternate_state = dir.join("alternate-targets.json");
-    let alternate_backup = dir.join("alternate-targets.bak.json");
+    let profiles = state.data_dir.join("profiles");
     if let ProfileSource::Wabbajack { manifest_hash } = &profile.source {
         let package_staging = state.data_dir.join("staging").join(&profile.name);
         if matches!(input.action, Action::Verify) {
@@ -246,21 +245,87 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
             json!({"dry_run": !write, "profile": profile.name, "staging": package_staging, "destination": install}),
         );
     }
-    let old = read_farm(&staging)?;
+    let scope = modde_core::library::installation_id(
+        &prefix.map_or_else(
+            || profile.game_id.to_string(),
+            |path| modde_core::library::installation_id(profile.game_id.as_str(), path),
+        ),
+        &install,
+    );
+    let legacy_dir = profiles.join(&profile.name);
+    let scoped = Path::new("deployments").join(scope);
+    let dir = legacy_dir.join(&scoped);
+    let staging = dir.join("staging");
+    let backup = dir.join("staging.bak");
+    let legacy_staging = legacy_dir.join("staging");
+    let alternate_state = dir.join("alternate-targets.json");
+    let alternate_backup = dir.join("alternate-targets.bak.json");
     let store = state.data_dir.join("store");
-    let previous_alternate = read_alternate_state(&alternate_state, &store)?;
-    if matches!(input.action, Action::Rollback) {
-        ensure!(backup.is_dir(), "no previous staging generation");
-        let restored = read_alternate_state(&alternate_backup, &store)?;
+    let mut normal = BTreeMap::new();
+    managed_links(&target, &profiles, &scoped, &mut normal)?;
+    // These plugins also project staging entries outside their mod directory.
+    if matches!(plugin.game_id(), "death-stranding-dc" | "witcher3") && target != install {
+        managed_links(&install, &profiles, &scoped, &mut normal)?;
+    }
+    let alternate_roots: Vec<_> = plugin
+        .deploy_targets()
+        .iter()
+        .filter_map(|target| plugin.resolve_deploy_target_at(target.id, &install, prefix))
+        .map(|path| modde_core::library::normalized_path(&path))
+        .collect();
+    let (live_alternate, selected_alternate, legacy_alternate) =
+        alternate_ownership(&profiles, &scoped, &legacy_dir, &alternate_roots, &store)?;
+    let legacy_live = !legacy_alternate.is_empty()
+        || normal
+            .values()
+            .any(|source| source.starts_with(&legacy_staging));
+    if matches!(input.action, Action::Purge) {
+        normal.retain(|_, source| {
+            source.starts_with(&staging) || source.starts_with(&legacy_staging)
+        });
         if write {
-            state.production_paths()?;
-            for dest in restored.keys() {
-                alternate_link(dest, &store)?;
+            remove_owned_links(&normal)?;
+            remove_owned_links(&selected_alternate)?;
+        }
+        let paths: Vec<_> = normal.keys().chain(selected_alternate.keys()).collect();
+        return Ok(json!({"dry_run": !write, "links": paths}));
+    }
+    if matches!(input.action, Action::Rollback) {
+        let legacy = !staging.is_dir() && legacy_live;
+        let previous = if legacy {
+            legacy_dir.join("staging.bak")
+        } else {
+            backup.clone()
+        };
+        ensure!(previous.is_dir(), "no previous staging generation");
+        let receipt = if legacy {
+            legacy_dir.join("alternate-targets.bak.json")
+        } else {
+            alternate_backup.clone()
+        };
+        let restored: LinkMap = read_alternate_state(&receipt, &store)?
+            .into_iter()
+            .filter_map(|(dest, source)| {
+                Some((alternate_destination(&dest, &alternate_roots)?, source))
+            })
+            .collect();
+        check_alternate_destinations(&restored, &live_alternate, &store)?;
+        if write {
+            std::fs::create_dir_all(&dir)?;
+            let scratch = tempfile::tempdir_in(&dir)?;
+            if legacy {
+                SymlinkFarm::from_links(staging.clone(), read_farm(&previous)?)
+                    .materialize()
+                    .await?;
+            } else {
+                if staging.is_dir() {
+                    std::fs::rename(&staging, scratch.path().join("staging"))?;
+                }
+                std::fs::rename(&backup, &staging)?;
             }
-            modde_core::vfs::rollback(&profile.name).await?;
+            remove_owned_links(&normal)?;
             plugin.deploy_to_install_at(&staging, &install, prefix)?;
-            restore_alternate_links(&previous_alternate, &restored, &store, &alternate_state)
-                .await?;
+            restore_alternate_links(&live_alternate, &restored, &store, &alternate_state).await?;
             if alternate_backup.try_exists()? {
                 std::fs::remove_file(&alternate_backup)?;
             }
@@ -268,8 +333,16 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
                 .post_deploy_at(&install, prefix)
                 .context("post-deployment hook failed after restoring the previous generation")?;
         }
-        return Ok(json!({"dry_run": !write, "staging": staging, "backup": backup}));
+        return Ok(
+            json!({"dry_run": !write, "staging": staging, "backup": previous,
+            "replaced_links": replaced_links(&normal, &live_alternate, &restored)}),
+        );
     }
+    let old = read_farm(if !staging.is_dir() && legacy_live {
+        &legacy_staging
+    } else {
+        &staging
+    })?;
     let order = resolver::resolve(&profile)?;
     let mut files = HashMap::new();
     let mut missing = Vec::new();
@@ -291,6 +364,9 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
                 for (relative, source) in contents {
                     if !hidden.contains(&(id.to_string(), relative.clone())) {
                         let dest = modde_core::fs::case_match_path(&root, Path::new(&relative))?;
+                        let dest = alternate_destination(&dest, &alternate_roots).context(
+                            "alternate target escapes the installation's deployment roots",
+                        )?;
                         alternate.insert(dest, source);
                     }
                 }
@@ -300,32 +376,6 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
         } else {
             missing.push(id);
         }
-    }
-    if matches!(input.action, Action::Purge) {
-        let mut paths = managed_links(&install, &staging, &staging)?;
-        if !target.starts_with(&install) {
-            paths.extend(managed_links(&target, &staging, &staging)?);
-        }
-        for dest in alternate.keys().chain(previous_alternate.keys()) {
-            // Alternate-target links point into the store, not staging.
-            if !paths.contains(dest)
-                && alternate_link(dest, &store).is_ok_and(|link| link.is_some())
-            {
-                paths.push(dest.clone());
-            }
-        }
-        if write {
-            for path in &paths {
-                std::fs::remove_file(path)?;
-            }
-            if alternate_state.exists() {
-                std::fs::remove_file(&alternate_state)?;
-            }
-            if alternate_backup.exists() {
-                std::fs::remove_file(&alternate_backup)?;
-            }
-        }
-        return Ok(json!({"dry_run": !write, "links": paths}));
     }
     let overrides = modde_core::fs::walk_files_relative(&profile.overrides)?;
     let farm = SymlinkFarm::build(
@@ -353,12 +403,8 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
     }
     if matches!(input.action, Action::HotDeploy) {
         ensure!(
-            alternate.is_empty() && previous_alternate.is_empty(),
+            alternate.is_empty() && live_alternate.is_empty(),
             "alternate-root mods require a normal deploy"
-        );
-        ensure!(
-            staging.is_dir(),
-            "hot deploy requires an existing staging generation"
         );
         ensure!(
             plugin.hot_deploy_capability().is_supported(),
@@ -368,10 +414,23 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
             prefix.is_none() || target == plugin.mod_root(&install)?,
             "hot deploy cannot target a custom Wine prefix; use a normal deploy"
         );
+        ensure!(
+            staging.is_dir()
+                && (!normal.is_empty() || old.is_empty())
+                && normal.values().all(|source| source.starts_with(&staging)),
+            "hot deploy requires a live generation of this profile; use a normal deploy"
+        );
         let classifier = modde_games::resolve_collision_classifier(profile.game_id.as_str())
             .context("game has no collision classifier")?;
         hot_deploy::ensure_cosmetic_patch(&patch, classifier.as_ref())?;
     }
+    let normal_deploy = matches!(input.action, Action::Deploy | Action::Preview);
+    let replaced = if normal_deploy {
+        check_alternate_destinations(&alternate, &live_alternate, &store)?;
+        replaced_links(&normal, &live_alternate, &alternate)
+    } else {
+        Vec::new()
+    };
     let changes = patch
         .changes
         .iter()
@@ -383,9 +442,6 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
         if matches!(input.action, Action::HotDeploy) {
             plugin.apply_hot_deploy_patch(&patch, &staging, &install)?;
         } else {
-            for dest in alternate.keys() {
-                alternate_link(dest, &store)?;
-            }
             // Prepare a new generation before replacing the one live links reference.
             std::fs::create_dir_all(&dir)?;
             let scratch = tempfile::tempdir_in(&dir)?;
@@ -397,13 +453,22 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
                 std::fs::remove_dir_all(&backup)?;
             }
             if staging.exists() {
+                let previous = read_alternate_state(&alternate_state, &store)?;
                 std::fs::rename(&staging, &backup)?;
-                modde_core::library::atomic_json(&alternate_backup, &previous_alternate)?;
+                modde_core::library::atomic_json(&alternate_backup, &previous)?;
+            } else if legacy_live && legacy_staging.is_dir() {
+                // Copy the legacy farm without moving it: it may be live at another install.
+                SymlinkFarm::from_links(backup.clone(), old)
+                    .materialize()
+                    .await?;
+                modde_core::library::atomic_json(&alternate_backup, &legacy_alternate)?;
             } else if alternate_backup.try_exists()? {
                 std::fs::remove_file(&alternate_backup)?;
             }
             std::fs::rename(&farm.staging_dir, &staging)?;
+            remove_owned_links(&normal)?;
             plugin.deploy_to_install_at(&staging, &install, prefix)?;
+            restore_alternate_links(&live_alternate, &alternate, &store, &alternate_state).await?;
             plugin.post_deploy_at(&install, prefix)?;
             let launcher = modde_sources::wabbajack::runner::configure_wine_overrides(
                 &profile.game_id,
@@ -419,14 +484,12 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
                 steam_launch_options =
                     Some(format!("WINEDLLOVERRIDES=\"{override_value}\" %command%"));
             }
-            restore_alternate_links(&previous_alternate, &alternate, &store, &alternate_state)
-                .await?;
         }
     }
     Ok(
         json!({"dry_run": !write, "profile": profile.name, "target": target, "staging": staging,
         "changes": changes, "alternate_targets": alternate, "missing_mods": missing,
-        "steam_launch_options": steam_launch_options}),
+        "replaced_links": replaced, "steam_launch_options": steam_launch_options}),
     )
 }
 
@@ -450,8 +513,13 @@ fn alternate_link(dest: &Path, store: &Path) -> Result<Option<PathBuf>> {
     }
 }
 
-async fn install_alternate_link(dest: &Path, source: &Path, store: &Path) -> Result<()> {
-    let previous = alternate_link(dest, store)?;
+async fn install_alternate_link(
+    dest: &Path,
+    source: &Path,
+    store: &Path,
+    expected: Option<&PathBuf>,
+) -> Result<()> {
+    let previous = checked_alternate_link(dest, store, expected)?;
     if previous.as_deref() == Some(source) {
         return Ok(());
     }
@@ -509,7 +577,7 @@ async fn restore_alternate_links(
     state: &Path,
 ) -> Result<()> {
     for (dest, source) in restored {
-        install_alternate_link(dest, source, store).await?;
+        install_alternate_link(dest, source, store, previous.get(dest)).await?;
     }
     remove_stale_alternate_links(previous, restored, store)?;
     modde_core::library::atomic_json(state, restored)?;
@@ -532,32 +600,178 @@ fn remove_stale_alternate_links(
     Ok(())
 }
 
-fn managed_links(root: &Path, staging: &Path, expected: &Path) -> Result<Vec<PathBuf>> {
+type LinkMap = BTreeMap<PathBuf, PathBuf>;
+
+fn managed_links(root: &Path, profiles: &Path, scoped: &Path, found: &mut LinkMap) -> Result<()> {
+    let root = modde_core::library::normalized_path(root);
+    let scoped_staging = scoped.join("staging");
     fn recurse(
         root: &Path,
-        staging: &Path,
-        expected: &Path,
-        found: &mut Vec<PathBuf>,
+        profiles: &Path,
+        scoped_staging: &Path,
+        found: &mut LinkMap,
     ) -> Result<()> {
-        if !root.is_dir() || root == staging {
+        if !root.is_dir() || root.starts_with(profiles) {
             return Ok(());
         }
         for entry in std::fs::read_dir(root)? {
             let entry = entry?;
             let kind = entry.file_type()?;
+            let path = entry.path();
             if kind.is_symlink() {
-                if std::fs::read_link(entry.path())?.starts_with(expected) {
-                    found.push(entry.path());
+                let source = std::fs::read_link(&path)?;
+                let Ok(relative) = source.strip_prefix(profiles) else {
+                    continue;
+                };
+                let mut parts = relative.components();
+                let Some(std::path::Component::Normal(name)) = parts.next() else {
+                    continue;
+                };
+                if name
+                    .to_str()
+                    .is_none_or(|name| modde_core::profile::validate_profile_name(name).is_err())
+                {
+                    continue;
+                }
+                let rest = parts.as_path();
+                let stage = if rest.starts_with(scoped_staging) {
+                    scoped_staging
+                } else {
+                    Path::new("staging")
+                };
+                let Ok(tail) = rest.strip_prefix(stage) else {
+                    continue;
+                };
+                // The normal projections keep the staged leaf name (up to case).
+                if !path
+                    .file_name()
+                    .zip(source.file_name())
+                    .is_some_and(|(dest, src)| dest.eq_ignore_ascii_case(src))
+                {
+                    continue;
+                }
+                if !tail.as_os_str().is_empty()
+                    && tail
+                        .components()
+                        .all(|part| matches!(part, std::path::Component::Normal(_)))
+                    && profiles
+                        .join(name)
+                        .join(stage)
+                        .symlink_metadata()
+                        .is_ok_and(|metadata| metadata.is_dir())
+                {
+                    found.insert(path, source);
                 }
             } else if kind.is_dir() {
-                recurse(&entry.path(), staging, expected, found)?;
+                recurse(&path, profiles, scoped_staging, found)?;
             }
         }
         Ok(())
     }
-    let mut found = Vec::new();
-    recurse(root, staging, expected, &mut found)?;
-    Ok(found)
+    recurse(&root, profiles, &scoped_staging, found)
+}
+
+fn normalize_destination(dest: &Path) -> PathBuf {
+    match (dest.parent(), dest.file_name()) {
+        (Some(parent), Some(name)) => modde_core::library::normalized_path(parent).join(name),
+        _ => dest.to_path_buf(),
+    }
+}
+
+fn alternate_destination(dest: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
+    if !dest.is_absolute()
+        || dest
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
+        return None;
+    }
+    let dest = normalize_destination(dest);
+    roots
+        .iter()
+        .any(|root| dest != *root && dest.starts_with(root))
+        .then_some(dest)
+}
+
+fn alternate_ownership(
+    profiles: &Path,
+    scoped: &Path,
+    selected: &Path,
+    roots: &[PathBuf],
+    store: &Path,
+) -> Result<(LinkMap, LinkMap, LinkMap)> {
+    let mut all = LinkMap::new();
+    let mut selected_live = LinkMap::new();
+    let mut selected_legacy = LinkMap::new();
+    if roots.is_empty() || !profiles.try_exists()? {
+        return Ok((all, selected_live, selected_legacy));
+    }
+    for entry in std::fs::read_dir(profiles)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let dir = entry.path();
+        for (path, legacy) in [(&dir, true), (&dir.join(scoped), false)] {
+            for (dest, source) in read_alternate_state(&path.join("alternate-targets.json"), store)?
+            {
+                let Some(dest) = alternate_destination(&dest, roots) else {
+                    continue;
+                };
+                if alternate_link(&dest, store).is_ok_and(|link| link.as_ref() == Some(&source)) {
+                    if dir == selected {
+                        selected_live.insert(dest.clone(), source.clone());
+                        if legacy {
+                            selected_legacy.insert(dest.clone(), source.clone());
+                        }
+                    }
+                    all.insert(dest, source);
+                }
+            }
+        }
+    }
+    Ok((all, selected_live, selected_legacy))
+}
+
+fn checked_alternate_link(
+    dest: &Path,
+    store: &Path,
+    expected: Option<&PathBuf>,
+) -> Result<Option<PathBuf>> {
+    let live = alternate_link(dest, store)?;
+    ensure!(
+        live.is_none() || live.as_ref() == expected,
+        "refusing to overwrite an unowned alternate target: {}",
+        dest.display()
+    );
+    Ok(live)
+}
+
+fn check_alternate_destinations(next: &LinkMap, owned: &LinkMap, store: &Path) -> Result<()> {
+    for dest in next.keys() {
+        checked_alternate_link(dest, store, owned.get(dest))?;
+    }
+    Ok(())
+}
+
+fn remove_owned_links(links: &LinkMap) -> Result<()> {
+    for (dest, source) in links {
+        if std::fs::read_link(dest).is_ok_and(|live| live == *source) {
+            std::fs::remove_file(dest)?;
+        }
+    }
+    Ok(())
+}
+
+fn replaced_links<'a>(
+    normal: &'a LinkMap,
+    alternate: &'a LinkMap,
+    next: &LinkMap,
+) -> Vec<&'a PathBuf> {
+    normal
+        .keys()
+        .chain(alternate.keys().filter(|dest| !next.contains_key(*dest)))
+        .collect()
 }
 
 fn read_farm(staging: &Path) -> Result<HashMap<String, PathBuf>> {
@@ -804,6 +1018,152 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn profile_switch_retires_only_owned_links_at_the_selected_installation() {
+        let Some(plugin) = modde_games::resolve_game_plugin("stellar-blade") else {
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let first = root.join("first");
+        let second = root.join("second");
+        let prefix = root.join("prefix");
+        let other_prefix = root.join("other-prefix");
+        for path in [&first, &second, &prefix, &other_prefix] {
+            std::fs::create_dir(path).unwrap();
+        }
+        let server = ModdeMcpServer::with_settings(
+            modde_core::settings::AppSettings::default(),
+            root.join("db.sqlite"),
+        )
+        .await
+        .unwrap();
+        let state = &server.state;
+        let game_id = GameId::from(plugin.game_id());
+        let target_id = "ue4-saved-config";
+        let mut a =
+            super::super::profiles::new_profile(state, "a".into(), game_id.clone()).unwrap();
+        a.mods.push(modde_core::profile::EnabledMod {
+            mod_id: "a-config".into(),
+            enabled: true,
+            install_method: Some(InstallMethod::UserConfigOverlay {
+                target_id: target_id.into(),
+            }),
+            ..Default::default()
+        });
+        state.profiles.create(&a).await.unwrap();
+        let b = super::super::profiles::new_profile(state, "b".into(), game_id.clone()).unwrap();
+        state.profiles.create(&b).await.unwrap();
+
+        let run = async |action, profile: &str, install: &Path, prefix: &Path, dry_run| {
+            deploy(
+                state,
+                DeployInput {
+                    action,
+                    game_id: Some(game_id.to_string()),
+                    profile: Some(profile.into()),
+                    game_dir: Some(install.to_path_buf()),
+                    prefix: Some(prefix.to_path_buf()),
+                    dry_run,
+                },
+            )
+            .await
+            .unwrap()
+        };
+        let a_file = a.overrides.join("A.pak");
+        let b_file = b.overrides.join("B.pak");
+        let a_config = root.join("store/a-config/A.ini");
+        let control = root.join("store/manual/Control.ini");
+        for (path, contents) in [
+            (&a_file, b"A".as_slice()),
+            (&b_file, b"B"),
+            (&a_config, b"A config"),
+            (&control, b"manually linked"),
+        ] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        }
+
+        let mods = plugin.mod_root_at(&first, Some(&prefix)).unwrap();
+        let config = plugin
+            .resolve_deploy_target_at(target_id, &first, Some(&prefix))
+            .unwrap();
+        let other_mods = plugin.mod_root_at(&second, Some(&other_prefix)).unwrap();
+        let other_config = plugin
+            .resolve_deploy_target_at(target_id, &second, Some(&other_prefix))
+            .unwrap();
+        // The first installation was deployed by an older MCP; the second
+        // uses the same profile through its own scoped staging and receipt.
+        let legacy = root.join("profiles/a/staging");
+        for dir in [&legacy, &mods, &config] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        modde_core::fs::symlink(&a_file, &legacy.join("A.pak")).unwrap();
+        modde_core::fs::symlink(&legacy.join("A.pak"), &mods.join("A.pak")).unwrap();
+        modde_core::fs::symlink(&a_config, &config.join("A.ini")).unwrap();
+        let regular = mods.join("Regular.pak");
+        std::fs::write(&regular, b"untracked").unwrap();
+        modde_core::fs::symlink(&control, &config.join("Control.ini")).unwrap();
+        modde_core::library::atomic_json(
+            &root.join("profiles/a/alternate-targets.json"),
+            &BTreeMap::from([
+                (config.join("A.ini"), &a_config),
+                // This receipt no longer matches the actual link.
+                (config.join("Control.ini"), &a_config),
+            ]),
+        )
+        .unwrap();
+        run(Action::Deploy, "a", &second, &other_prefix, false).await;
+
+        let preview = run(Action::Deploy, "b", &first, &prefix, true).await;
+        for path in [mods.join("A.pak"), config.join("A.ini")] {
+            assert!(
+                preview["replaced_links"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(path))
+            );
+            assert!(path.is_symlink());
+        }
+        assert!(!mods.join("B.pak").exists());
+        run(Action::Deploy, "b", &first, &prefix, false).await;
+        assert!(!mods.join("A.pak").is_symlink());
+        assert!(!config.join("A.ini").is_symlink());
+        assert_eq!(std::fs::read(mods.join("B.pak")).unwrap(), b"B");
+
+        let next = b.overrides.join("Next.pak");
+        std::fs::rename(&b_file, &next).unwrap();
+        run(Action::Deploy, "b", &first, &prefix, false).await;
+        assert!(!mods.join("B.pak").is_symlink());
+        assert_eq!(std::fs::read(mods.join("Next.pak")).unwrap(), b"B");
+        // Restore the old farm's source before reactivating its generation.
+        std::fs::write(&b_file, b"B").unwrap();
+        run(Action::Rollback, "b", &first, &prefix, true).await;
+        assert!(mods.join("Next.pak").is_symlink());
+        run(Action::Deploy, "a", &first, &prefix, false).await;
+        assert_ne!(
+            std::fs::read_link(mods.join("A.pak")).unwrap(),
+            std::fs::read_link(other_mods.join("A.pak")).unwrap()
+        );
+        assert_eq!(std::fs::read(config.join("A.ini")).unwrap(), b"A config");
+        run(Action::Rollback, "b", &first, &prefix, false).await;
+        assert!(!mods.join("Next.pak").is_symlink());
+        assert!(!mods.join("A.pak").is_symlink());
+        assert!(!config.join("A.ini").is_symlink());
+        assert_eq!(std::fs::read(mods.join("B.pak")).unwrap(), b"B");
+        assert_eq!(std::fs::read(regular).unwrap(), b"untracked");
+        assert_eq!(
+            std::fs::read_link(config.join("Control.ini")).unwrap(),
+            control
+        );
+        assert_eq!(std::fs::read(legacy.join("A.pak")).unwrap(), b"A");
+        assert_eq!(std::fs::read(other_mods.join("A.pak")).unwrap(), b"A");
+        assert_eq!(
+            std::fs::read(other_config.join("A.ini")).unwrap(),
+            b"A config"
+        );
+    }
+
+    #[tokio::test]
     async fn wabbajack_deploy_refreshes_generated_state_in_the_selected_prefix() {
         if modde_games::resolve_game_plugin("baldurs-gate3").is_none() {
             return;
@@ -960,14 +1320,18 @@ mod tests {
         let old = store.join("old/config.ini");
         let new = store.join("new/config.ini");
         std::fs::write(&dest, b"user config").unwrap();
-        let error = install_alternate_link(&dest, &new, &store)
+        let error = install_alternate_link(&dest, &new, &store, None)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("unowned alternate target"));
         assert_eq!(std::fs::read(&dest).unwrap(), b"user config");
         std::fs::remove_file(&dest).unwrap();
-        install_alternate_link(&dest, &old, &store).await.unwrap();
-        install_alternate_link(&dest, &new, &store).await.unwrap();
+        install_alternate_link(&dest, &old, &store, None)
+            .await
+            .unwrap();
+        install_alternate_link(&dest, &new, &store, Some(&old))
+            .await
+            .unwrap();
         assert_eq!(std::fs::read_link(&dest).unwrap(), new);
     }
 
@@ -1002,7 +1366,9 @@ mod tests {
         let new = store.join("new/config.ini");
         let state = root.join("alternate-targets.json");
         let backup = root.join("alternate-targets.bak.json");
-        install_alternate_link(&shared, &old, &store).await.unwrap();
+        install_alternate_link(&shared, &old, &store, None)
+            .await
+            .unwrap();
         modde_core::library::atomic_json(&state, &[&shared]).unwrap();
         let original = read_alternate_state(&state, &store).unwrap();
         modde_core::library::atomic_json(&backup, &original).unwrap();
