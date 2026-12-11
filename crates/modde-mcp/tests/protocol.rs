@@ -343,6 +343,113 @@ async fn launch_command_reports_environment_assignments_and_removals() {
     child.kill().await.unwrap();
 }
 
+#[cfg(all(target_os = "linux", feature = "bethesda"))]
+#[tokio::test]
+async fn loot_sort_uses_selected_configured_and_secondary_steam_prefixes() {
+    use modde_core::library::{LaunchSettings, LibraryPreferences, atomic_json};
+    use modde_games::bethesda::plugins_txt::read_plugins_txt_from;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let game_id = "skyrim-se";
+    let configured = root.join("custom-install");
+    let steam = root.join(".local/share/Steam/steamapps");
+    let external = root.join("external");
+    let steamapps = external.join("steamapps");
+    let secondary = steamapps.join("common/Skyrim Special Edition");
+    let relative = "drive_c/users/steamuser/AppData/Local/Skyrim Special Edition/Plugins.txt";
+    let custom_order = root.join("custom-wine").join(relative);
+    let secondary_order = steamapps.join("compatdata/489830/pfx").join(relative);
+    let default_order = steam.join("compatdata/489830/pfx").join(relative);
+    let initial = "*Patch.esp\n*Base.esm\nInactive.esp\n";
+    for (path, content) in [
+        (&custom_order, initial),
+        (&secondary_order, initial),
+        (&default_order, "*WrongInstallation.esp\n"),
+    ] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+    std::fs::create_dir_all(&configured).unwrap();
+    std::fs::create_dir_all(&secondary).unwrap();
+    std::fs::write(
+        steam.join("libraryfolders.vdf"),
+        format!(
+            "\"libraryfolders\"\n{{\n \"1\"\n {{\n  \"path\" \"{}\"\n }}\n}}",
+            external.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        steamapps.join("appmanifest_489830.acf"),
+        "\"AppState\"\n{\n \"appid\" \"489830\"\n \"name\" \"Skyrim Special Edition\"\n \"installdir\" \"Skyrim Special Edition\"\n}",
+    )
+    .unwrap();
+    let (client, mut child, installation) = production_session(root, game_id, &configured).await;
+    let prefs_path = root.join("data/modde/library.json");
+    let mut prefs = LibraryPreferences::load_at(&prefs_path).unwrap();
+    prefs.launches.insert(
+        installation,
+        LaunchSettings {
+            prefix: Some(root.join("custom-wine")),
+            ..Default::default()
+        },
+    );
+    atomic_json(&prefs_path, &prefs).unwrap();
+    let masterlist = root.join("loot.yaml");
+    std::fs::write(
+        &masterlist,
+        "plugins:\n  - name: Patch.esp\n    after: [Base.esm]\n",
+    )
+    .unwrap();
+    for (profile, game_dir, order) in [
+        ("custom", None, custom_order),
+        ("secondary", Some(secondary), secondary_order),
+    ] {
+        call(
+            &client,
+            "profile_manage",
+            json!({"action":"create", "game_id":game_id, "profile":profile, "dry_run":false}),
+        )
+        .await;
+        for dry_run in [true, false] {
+            let result = call(
+                &client,
+                "conflicts_analyze",
+                json!({"action":"loot_sort", "game_id":game_id, "profile":profile, "game_dir":game_dir,
+                    "masterlist":masterlist, "dry_run":dry_run}),
+            )
+            .await;
+            assert_eq!(
+                result["plugins"],
+                json!(["Base.esm", "Patch.esp", "Inactive.esp"])
+            );
+            if dry_run {
+                assert_eq!(std::fs::read_to_string(&order).unwrap(), initial);
+            } else {
+                let entries = read_plugins_txt_from(&order).unwrap();
+                assert_eq!(
+                    entries
+                        .iter()
+                        .map(|p| (p.name.as_str(), p.enabled))
+                        .collect::<Vec<_>>(),
+                    [
+                        ("Base.esm", true),
+                        ("Patch.esp", true),
+                        ("Inactive.esp", false)
+                    ],
+                );
+            }
+            assert_eq!(
+                std::fs::read_to_string(&default_order).unwrap(),
+                "*WrongInstallation.esp\n"
+            );
+        }
+    }
+    client.cancel().await.unwrap();
+    child.kill().await.unwrap();
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn rollback_refreshes_generated_state_in_the_selected_prefix() {

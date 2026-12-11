@@ -902,7 +902,6 @@ async fn conflicts(state: &State, input: ConflictInput) -> Result<Value> {
         .mutation(!input.dry_run && matches!(input.action, ConflictAction::LootSort))
         .await?;
     let profile = state.profile(input.game_id, input.profile).await?;
-    let id = profile.id.context("missing profile ID")?;
     check_mod_ids(&profile)?;
     match input.action {
         ConflictAction::Scan | ConflictAction::Collisions => {
@@ -934,7 +933,14 @@ async fn conflicts(state: &State, input: ConflictInput) -> Result<Value> {
             )
         }
         ConflictAction::LootSort => {
-            loot_sort(state, &profile, id, input.masterlist, input.dry_run).await
+            loot_sort(
+                state,
+                &profile,
+                input.game_dir,
+                input.masterlist,
+                input.dry_run,
+            )
+            .await
         }
     }
 }
@@ -961,14 +967,55 @@ pub(super) async fn plugins(
 async fn loot_sort(
     state: &State,
     profile: &Profile,
-    id: i64,
+    game_dir: Option<PathBuf>,
     masterlist: Option<PathBuf>,
     dry_run: bool,
 ) -> Result<Value> {
-    use modde_games::bethesda::loot::{LootMasterlist, masterlist_cache_path};
+    use modde_games::bethesda::{
+        loot::{LootMasterlist, masterlist_cache_path},
+        plugins_txt::{PluginEntry, read_plugins_txt_from, write_plugins_txt_to},
+    };
     let path = masterlist.unwrap_or_else(|| masterlist_cache_path(profile.game_id.as_str()));
     let masterlist = LootMasterlist::from_file(&path)?;
-    let order = plugins(state, profile).await?;
+    let id = profile.id.context("missing profile ID")?;
+    let native_path = if state.isolated {
+        None
+    } else {
+        let (_, prefix) = deploy_installation(state, &profile.game_id, game_dir, None).await?;
+        let folder = modde_games::resolve_game_plugin(profile.game_id.as_str())
+            .and_then(modde_games::GamePlugin::plugins_txt_folder)
+            .context("game does not expose plugins.txt")?;
+        let local_data = match prefix {
+            Some(prefix) => modde_core::fs::case_match_path(
+                &prefix,
+                Path::new("drive_c/users/steamuser/AppData/Local"),
+            )?,
+            #[cfg(windows)]
+            None => {
+                PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is not set")?)
+            }
+            #[cfg(not(windows))]
+            None => anyhow::bail!("configure a Wine prefix for the selected installation"),
+        };
+        Some(modde_core::fs::case_match_path(
+            &local_data,
+            &Path::new(folder).join("plugins.txt"),
+        )?)
+    };
+    let mut order = state.db().get_plugin_order(id).await?;
+    if order.is_empty()
+        && let Some(path) = &native_path
+    {
+        order = read_plugins_txt_from(path)?
+            .into_iter()
+            .enumerate()
+            .map(|(index, plugin)| modde_core::PluginEntry {
+                plugin_name: plugin.name,
+                sort_index: index as i64,
+                enabled: plugin.enabled,
+            })
+            .collect();
+    }
     let names = order
         .iter()
         .filter(|p| p.enabled)
@@ -1000,8 +1047,15 @@ async fn loot_sort(
     if !dry_run {
         ensure!(profile.load_order_lock.is_none(), "profile order is locked");
         state.db().set_plugin_order(id, &sorted).await?;
-        if !state.isolated {
-            modde_games::write_native_plugin_order(profile.game_id.as_str(), &sorted)?;
+        if let Some(path) = &native_path {
+            let entries: Vec<_> = sorted
+                .iter()
+                .map(|plugin| PluginEntry {
+                    name: plugin.plugin_name.clone(),
+                    enabled: plugin.enabled,
+                })
+                .collect();
+            write_plugins_txt_to(path, &entries)?;
         }
     }
     Ok(
@@ -1010,7 +1064,13 @@ async fn loot_sort(
 }
 
 #[cfg(not(feature = "bethesda"))]
-async fn loot_sort(_: &State, _: &Profile, _: i64, _: Option<PathBuf>, _: bool) -> Result<Value> {
+async fn loot_sort(
+    _: &State,
+    _: &Profile,
+    _: Option<PathBuf>,
+    _: Option<PathBuf>,
+    _: bool,
+) -> Result<Value> {
     anyhow::bail!("LOOT requires modde's bethesda feature")
 }
 
