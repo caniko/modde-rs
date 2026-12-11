@@ -238,6 +238,9 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
         if write {
             modde_sources::wabbajack::runner::deploy_mo2_to_game(&package_staging, &install, false)
                 .await?;
+            plugin
+                .post_deploy_at(&install, prefix)
+                .context("post-deployment hook failed after Wabbajack deploy")?;
         }
         return Ok(
             json!({"dry_run": !write, "profile": profile.name, "staging": package_staging, "destination": install}),
@@ -799,6 +802,69 @@ async fn patcher(state: &State, input: PatcherInput) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn wabbajack_deploy_refreshes_generated_state_in_the_selected_prefix() {
+        if modde_games::resolve_game_plugin("baldurs-gate3").is_none() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let game = root.join("game");
+        let prefix = game.join("prefix");
+        std::fs::create_dir(&game).unwrap();
+        let server = ModdeMcpServer::with_settings(
+            modde_core::settings::AppSettings::default(),
+            root.join("db.sqlite"),
+        )
+        .await
+        .unwrap();
+        let state = &server.state;
+        let game_id = GameId::from("baldurs-gate3");
+        let mut profile =
+            super::super::profiles::new_profile(state, "fixture".into(), game_id.clone()).unwrap();
+        profile.source = ProfileSource::Wabbajack {
+            manifest_hash: "manifest".into(),
+        };
+        state.profiles.create(&profile).await.unwrap();
+
+        let data =
+            Path::new("drive_c/users/steamuser/AppData/Local/Larian Studios/Baldur's Gate 3");
+        let pak = data.join("Mods/Packaged.pak");
+        let staged = root.join("staging/fixture/mods/Fixture/prefix").join(&pak);
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::fs::write(&staged, b"packaged mod").unwrap();
+        let settings = prefix
+            .join(data)
+            .join("PlayerProfiles/Public/modsettings.lsx");
+
+        for dry_run in [true, false] {
+            deploy(
+                state,
+                DeployInput {
+                    action: Action::Deploy,
+                    game_id: Some(game_id.to_string()),
+                    profile: Some(profile.name.clone()),
+                    game_dir: Some(game.clone()),
+                    prefix: Some(prefix.clone()),
+                    dry_run,
+                },
+            )
+            .await
+            .unwrap();
+            if dry_run {
+                assert!(!prefix.join(&pak).exists());
+                assert!(!settings.exists());
+            } else {
+                assert_eq!(std::fs::read(prefix.join(&pak)).unwrap(), b"packaged mod");
+                assert!(
+                    std::fs::read_to_string(&settings)
+                        .unwrap()
+                        .contains("value=\"Packaged\"")
+                );
+            }
+        }
+    }
 
     #[tokio::test]
     async fn preview_uses_only_the_target_installations_prefix() {
