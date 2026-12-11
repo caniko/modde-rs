@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, ensure};
-use modde_core::EnabledMod;
 use modde_core::lockfile::{self, ExportOptions, ModdeLock};
 use modde_core::profile::{ForkOptions, LoadOrderLock, LockReason, Profile, validate_profile_name};
+use modde_core::{EnabledMod, PatcherStageRow, PluginEntry};
 use rmcp::{handler::server::wrapper::Parameters, tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -328,6 +328,42 @@ async fn lockfile(state: &State, input: LockInput) -> Result<Value> {
     } else {
         Some(state.profiles.create(&profile).await?)
     };
+    if let Some(id) = id {
+        for hidden in &lock.payload.hidden_files {
+            state
+                .db()
+                .hide_file(
+                    id,
+                    &modde_core::ModId::from(hidden.mod_id.as_str()),
+                    &hidden.rel_path,
+                )
+                .await?;
+        }
+        let plugins = lock
+            .payload
+            .plugin_order
+            .iter()
+            .map(|plugin| PluginEntry {
+                plugin_name: plugin.plugin_name.clone(),
+                sort_index: plugin.sort_index,
+                enabled: plugin.enabled,
+            })
+            .collect::<Vec<_>>();
+        state.db().set_plugin_order(id, &plugins).await?;
+        for stage in &lock.payload.patchers {
+            state
+                .db()
+                .save_patcher_stage(&PatcherStageRow::new(
+                    id,
+                    stage.name.clone(),
+                    stage.enabled,
+                    stage.sort_index,
+                    stage.settings.clone(),
+                    stage.output_mod.clone(),
+                )?)
+                .await?;
+        }
+    }
     Ok(
         json!({"dry_run": input.dry_run, "profile": profile, "id": id, "reproducible": lock.payload.reproducible, "incomplete_reasons": lock.payload.incomplete_reasons}),
     )

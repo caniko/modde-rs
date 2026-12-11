@@ -468,5 +468,13 @@ pub async fn deploy_mo2_to_game(staging: &Path, game_dir: &Path, force: bool) ->
     deployment::deploy_mo2_to_game_compatible(staging, game_dir, force).await
 }
 
+/// Whether `staging` has deployable content for `game_dir`: a resolved candidate
+/// directory or the legacy `mods/` layout.
+pub fn has_deployable_wabbajack_staging(staging: &Path, game_dir: &Path) -> Result<bool> {
+    Ok(deployment::resolve_active_candidate(staging, game_dir)?
+        .is_some_and(|(path, _)| path.is_dir())
+        || staging.join("mods").is_dir())
+}
+
 #[cfg(test)]
 mod tests;

@@ -335,6 +335,23 @@ async fn incomplete_enabled_mods_leave_previous_deployment_intact() {
 }
 
 #[tokio::test]
+async fn preflight_accepts_active_candidate_without_legacy_mods() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("staging");
+    let game = temp.path().join("game");
+    let profile = "A Modlist";
+    let legacy = root.join(profile);
+    let game_id = GameId::from("cyberpunk2077");
+    std::fs::create_dir_all(&game).unwrap();
+    let package = test_package('a');
+    let candidate = candidate_staging_path(&root, &game_id, profile, &package).unwrap();
+    std::fs::create_dir_all(candidate.join("mods/A")).unwrap();
+    assert!(!has_deployable_wabbajack_staging(&legacy, &game).unwrap());
+    deployment::set_active_candidate(&legacy, game_id, Some(&game), package).unwrap();
+    assert!(has_deployable_wabbajack_staging(&legacy, &game).unwrap());
+}
+
+#[tokio::test]
 async fn redeploy_without_candidate_or_legacy_mods_errors() {
     let tmp = tempfile::tempdir().unwrap();
     let staging = tmp.path().join("never-installed");

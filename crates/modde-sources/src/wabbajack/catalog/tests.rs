@@ -286,7 +286,7 @@ async fn authored_files_downloader_assembles_parts() {
         "Test List.wabbajack_abc",
         &format!("{base_url}/authored_files"),
         temp.path(),
-        xxhash_rust::xxh64::xxh64(b"hello world", 0),
+        Some(xxhash_rust::xxh64::xxh64(b"hello world", 0)),
     )
     .await
     .unwrap();
@@ -308,16 +308,9 @@ async fn download_wabbajack_file_uses_chunked_authored_download_page_url() {
     let client = reqwest::Client::new();
     let url = format!("{base_url}/authored_files/download/Test%20List.wabbajack_abc");
 
-    let error = download_wabbajack_file(&client, &url, temp.path())
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("require an expected XXH64 hash"));
-    assert_eq!(request_count.load(Ordering::SeqCst), 0);
-    let hash = xxhash_rust::xxh64::xxh64(&zip, 0);
-    let path = download_wabbajack_file_verified(&client, &url, temp.path(), Some(hash))
+    let path = download_wabbajack_file(&client, &url, temp.path())
         .await
         .unwrap();
-
     let bytes = tokio::fs::read(&path).await.unwrap();
     assert_eq!(
         path.file_name().and_then(|name| name.to_str()),
@@ -354,11 +347,7 @@ async fn authored_cdn_html_falls_back_to_parts_and_preserves_dest_on_bad_hash() 
         Mock::given(method("GET"))
             .and(path(format!("{base}{suffix}")))
             .respond_with(ResponseTemplate::new(status).set_body_bytes(body.to_vec()))
-            .expect(if suffix == "/parts/1" || suffix == "/parts/2" {
-                2
-            } else {
-                3
-            })
+            .expect(2)
             .mount(&server)
             .await;
     }
@@ -367,11 +356,6 @@ async fn authored_cdn_html_falls_back_to_parts_and_preserves_dest_on_bad_hash() 
     std::fs::write(&dest, b"existing").unwrap();
     let url = reqwest::Url::parse(&format!("{}{base}", server.uri())).unwrap();
     let client = reqwest::Client::new();
-    let error = package::download_package(&client, url.clone(), temp.path(), None, true, None)
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("require an expected XXH64 hash"));
-    assert_eq!(std::fs::read(&dest).unwrap(), b"existing");
     let hash = xxhash_rust::xxh64::xxh64(&zip, 0);
     let err = package::download_package(
         &client,
@@ -478,7 +462,7 @@ async fn hm_snippet_preserves_original_authored_files_url() {
         &authored_files_munged_name(selected_url).unwrap(),
         &format!("{base_url}/authored_files"),
         temp.path(),
-        xxhash_rust::xxh64::xxh64(b"hello world", 0),
+        Some(xxhash_rust::xxh64::xxh64(b"hello world", 0)),
     )
     .await
     .unwrap();

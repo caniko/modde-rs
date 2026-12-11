@@ -166,11 +166,18 @@ impl State {
 
     async fn active_profile(&self, game_id: &GameId) -> Result<Option<(i64, String)>> {
         let settings = self.settings().await;
-        if !self.isolated && settings.game_path(game_id).is_some() {
-            let context =
-                modde_games::library::context::for_game(&settings, game_id.as_str(), self.db())
-                    .await?;
-            return Ok(self.db().get_active_profile(&context.saves.scope).await?);
+        if !self.isolated {
+            let configured = settings.game_path(game_id).is_some();
+            match modde_games::library::context::for_game(&settings, game_id.as_str(), self.db())
+                .await
+            {
+                Ok(context) => {
+                    return Ok(self.db().get_active_profile(&context.saves.scope).await?);
+                }
+                Err(error) if configured => return Err(error),
+                // No installation to scope by; keep the legacy game-wide key.
+                Err(_) => {}
+            }
         }
         Ok(self.db().get_active_profile(game_id).await?)
     }

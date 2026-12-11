@@ -51,45 +51,58 @@ pub(super) fn set_active_candidate(
     atomic_json(&path, &entries)
 }
 
+/// Resolve the digest-scoped candidate staging directory for `game_dir`.
+///
+/// `None` means no candidate was registered and the legacy `mods/` layout applies.
+pub(super) fn resolve_active_candidate(
+    staging: &Path,
+    game_dir: &Path,
+) -> Result<Option<(PathBuf, WabbajackPackageDigests)>> {
+    let Some(aliases) = read_json::<Vec<ActiveCandidate>>(&aliases_path(staging))? else {
+        return Ok(None);
+    };
+    let game_dir = modde_core::library::normalized_path(&std::path::absolute(game_dir)?);
+    let mut matches = aliases
+        .iter()
+        .filter(|entry| entry.game_dir.as_deref() == Some(&game_dir));
+    let entry = if let Some(entry) = matches.next() {
+        ensure!(
+            matches.next().is_none(),
+            "multiple Wabbajack candidates match {}",
+            game_dir.display()
+        );
+        entry
+    } else if let [entry] = aliases.as_slice() {
+        ensure!(
+            entry.game_dir.is_none(),
+            "Wabbajack candidate belongs to a different game directory"
+        );
+        entry
+    } else {
+        bail!(
+            "no unambiguous Wabbajack candidate for {}",
+            game_dir.display()
+        );
+    };
+    let staging_root = staging.parent().context("missing Wabbajack staging root")?;
+    let profile = staging
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("invalid Wabbajack staging name")?;
+    let candidate = candidate_staging_path(staging_root, &entry.game_id, profile, &entry.package)?;
+    Ok(Some((candidate, entry.package.clone())))
+}
+
 pub(super) async fn deploy_mo2_to_game_compatible(
     staging: &Path,
     game_dir: &Path,
     force: bool,
 ) -> Result<()> {
-    let aliases: Option<Vec<ActiveCandidate>> = read_json(&aliases_path(staging))?;
-    if let Some(aliases) = aliases {
+    if let Some((candidate, package)) = resolve_active_candidate(staging, game_dir)? {
         let game_dir = modde_core::library::normalized_path(&std::path::absolute(game_dir)?);
-        let mut matches = aliases
-            .iter()
-            .filter(|entry| entry.game_dir.as_deref() == Some(&game_dir));
-        let entry = if let Some(entry) = matches.next() {
-            ensure!(
-                matches.next().is_none(),
-                "multiple Wabbajack candidates match {}",
-                game_dir.display()
-            );
-            entry
-        } else if let [entry] = aliases.as_slice() {
-            ensure!(
-                entry.game_dir.is_none(),
-                "Wabbajack candidate belongs to a different game directory"
-            );
-            entry
-        } else {
-            bail!(
-                "no unambiguous Wabbajack candidate for {}",
-                game_dir.display()
-            );
-        };
         let staging_root = staging.parent().context("missing Wabbajack staging root")?;
-        let profile = staging
-            .file_name()
-            .and_then(|name| name.to_str())
-            .context("invalid Wabbajack staging name")?;
-        let candidate =
-            candidate_staging_path(staging_root, &entry.game_id, profile, &entry.package)?;
         let inventory = deployment_inventory_path(staging_root, &game_dir);
-        deploy_mo2_to_game_tracked(&candidate, &game_dir, &entry.package, &inventory).await?;
+        deploy_mo2_to_game_tracked(&candidate, &game_dir, &package, &inventory).await?;
     } else if staging.join("mods").is_dir() {
         deploy_legacy(staging, game_dir, force).await?;
     } else {

@@ -190,22 +190,6 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
         );
     }
     let old = read_farm(&staging)?;
-    if matches!(input.action, Action::Purge) {
-        let paths = managed_links(&install, &staging, &staging)?;
-        let paths = if target.starts_with(&install) {
-            paths
-        } else {
-            let mut paths = paths;
-            paths.extend(managed_links(&target, &staging, &staging)?);
-            paths
-        };
-        if write {
-            for path in &paths {
-                std::fs::remove_file(path)?;
-            }
-        }
-        return Ok(json!({"dry_run": !write, "links": paths}));
-    }
     if matches!(input.action, Action::Rollback) {
         ensure!(backup.is_dir(), "no previous staging generation");
         if write {
@@ -246,6 +230,24 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
         } else {
             missing.push(id);
         }
+    }
+    if matches!(input.action, Action::Purge) {
+        let mut paths = managed_links(&install, &staging, &staging)?;
+        if !target.starts_with(&install) {
+            paths.extend(managed_links(&target, &staging, &staging)?);
+        }
+        for dest in alternate.keys() {
+            // Alternate-target links point into the store, not staging.
+            if alternate_link(dest, &store).is_ok_and(|link| link.is_some()) {
+                paths.push(dest.clone());
+            }
+        }
+        if write {
+            for path in &paths {
+                std::fs::remove_file(path)?;
+            }
+        }
+        return Ok(json!({"dry_run": !write, "links": paths}));
     }
     let overrides = modde_core::fs::walk_files_relative(&profile.overrides)?;
     let farm = SymlinkFarm::build(
@@ -553,7 +555,7 @@ async fn loot_sort(
     candidate.mods = order
         .iter()
         .map(|p| modde_core::EnabledMod {
-            mod_id: p.plugin_name.to_ascii_lowercase(),
+            mod_id: p.plugin_name.clone(),
             enabled: p.enabled,
             ..Default::default()
         })
