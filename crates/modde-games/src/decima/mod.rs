@@ -4,6 +4,7 @@ mod scanner;
 
 use std::path::{Path, PathBuf};
 
+use anyhow::Result;
 use modde_core::installer::InstallMethod;
 
 use crate::policies::{BareLayoutPolicy, DllOverridePolicy, StagingDllSearch};
@@ -117,6 +118,30 @@ impl GamePlugin for DeathStrandingDc {
         })
     }
 
+    fn deploy_to_install(&self, staging: &Path, install: &Path) -> Result<()> {
+        let data = self.mod_root(install)?;
+        std::fs::create_dir_all(&data)?;
+        for entry in std::fs::read_dir(staging)? {
+            let entry = entry?;
+            let source = entry.path();
+            if entry.file_name().to_string_lossy() == "__dll_overlay__" {
+                // Proxy DLLs load from the executable directory, not `data/`.
+                modde_core::fs::deploy_symlinks(&source, install)?;
+                continue;
+            }
+            let dest = modde_core::fs::case_match_path(&data, Path::new(&entry.file_name()))?;
+            if source.is_dir() {
+                modde_core::fs::deploy_symlinks(&source, &dest)?;
+            } else {
+                if dest.exists() || dest.symlink_metadata().is_ok() {
+                    std::fs::remove_file(&dest)?;
+                }
+                modde_core::fs::symlink(&source, &dest)?;
+            }
+        }
+        Ok(())
+    }
+
     fn wine_dll_overrides(&self, install: &Path) -> smallvec::SmallVec<[String; 4]> {
         DLL_POLICY.from_executable_dir(install)
     }
@@ -183,6 +208,24 @@ mod tests {
             DEATH_STRANDING_DC.analyze_mod_archive(root),
             Some(InstallMethod::DllOverlay { .. })
         ));
+    }
+
+    #[test]
+    fn deploys_proxy_dlls_to_root_and_data_mods_to_data() {
+        let install = tempfile::tempdir().unwrap();
+        let staging = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(staging.path().join("__dll_overlay__")).unwrap();
+        std::fs::write(staging.path().join("__dll_overlay__/winhttp.dll"), b"dll").unwrap();
+        std::fs::create_dir_all(staging.path().join("content/scripts")).unwrap();
+        std::fs::write(staging.path().join("content/scripts/game.ws"), b"data").unwrap();
+
+        DEATH_STRANDING_DC
+            .deploy_to_install(staging.path(), install.path())
+            .unwrap();
+
+        assert!(install.path().join("winhttp.dll").exists());
+        assert!(install.path().join("data/content/scripts/game.ws").exists());
+        assert!(!install.path().join("data/__dll_overlay__").exists());
     }
 
     #[test]
