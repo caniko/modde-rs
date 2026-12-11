@@ -371,7 +371,7 @@ pub static GAME_REGISTRY: &[GameRegistration] = &[
         launcher: LauncherIds {
             steam_app_id: Some("292030"),
             steam_dir: Some("The Witcher 3"),
-            heroic_gog_app_id: None,
+            heroic_gog_app_id: Some("1495134320"),
             heroic_epic_app_id: None,
         },
         wabbajack_names: &[],
