@@ -2,25 +2,61 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 
-use modde_core::fs::{is_cross_device_error, walk_files_relative};
+use modde_core::fs::{case_match_path, is_cross_device_error, symlink, walk_files_relative};
 use modde_core::hash::sha256_hex;
 use modde_core::profile::Profile;
 use modde_core::{ModdeDb, PatcherStageRow, paths};
 
 use super::FileFingerprint;
 
-pub(super) async fn write_load_order(db: &ModdeDb, profile: &Profile, path: &Path) -> Result<()> {
+pub(super) async fn write_load_order(
+    db: &ModdeDb,
+    profile: &Profile,
+    path: &Path,
+    plugin: &dyn crate::GamePlugin,
+    prefix: Option<&Path>,
+) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let mut plugins = db.get_plugin_order(require_profile_id(profile)?).await?;
     if plugins.is_empty() {
-        plugins = crate::read_native_plugin_order(profile.game_id.as_str()).unwrap_or_default();
+        if let Some(prefix) = prefix {
+            #[cfg(feature = "bethesda")]
+            if let Some(folder) = plugin.plugins_txt_folder() {
+                let relative = Path::new("drive_c/users/steamuser/AppData/Local")
+                    .join(folder)
+                    .join("plugins.txt");
+                let path = case_match_path(prefix, &relative)?;
+                match fs::read_to_string(&path) {
+                    Ok(text) => {
+                        plugins = crate::bethesda::plugins_txt::parse_plugins_txt(&text)
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, entry)| modde_core::PluginEntry {
+                                plugin_name: entry.name,
+                                sort_index: index as i64,
+                                enabled: entry.enabled,
+                            })
+                            .collect();
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(error)
+                            .with_context(|| format!("failed to read {}", path.display()));
+                    }
+                }
+            }
+            #[cfg(not(feature = "bethesda"))]
+            let _ = (prefix, plugin);
+        } else {
+            plugins = crate::read_native_plugin_order(profile.game_id.as_str()).unwrap_or_default();
+        }
     }
     let mut content = String::new();
     for plugin in plugins.iter().filter(|plugin| plugin.enabled) {
@@ -102,65 +138,108 @@ pub(super) fn changed_non_owned_paths(
 pub(super) async fn install_managed_output(
     db: &ModdeDb,
     profile: &Profile,
-    game_plugin: &dyn crate::GamePlugin,
-    install_dir: &Path,
-    prefix: Option<&Path>,
     game_mod_dir: &Path,
     stage: &PatcherStageRow,
-    own_before: &HashSet<String>,
+    own_before: &[String],
     next_manifest: &[String],
-    cache_key: &str,
 ) -> Result<()> {
     let generated = stage_generated_dir(profile, &stage.name);
-    let mut old_paths = own_before.iter().cloned().collect::<Vec<_>>();
-    old_paths.sort();
-    remove_rel_paths(game_mod_dir, &old_paths)?;
-
-    if generated.exists() {
-        fs::remove_dir_all(&generated)?;
-    }
-    fs::create_dir_all(&generated)?;
-
     for rel_path in next_manifest {
-        let src = game_mod_dir.join(rel_path);
+        let src = output_path(game_mod_dir, rel_path)?;
         let dst = generated.join(rel_path);
-        if let Some(parent) = dst.parent() {
-            fs::create_dir_all(parent)?;
+        if fs::read_link(&src).is_ok_and(|link| link == dst) {
+            continue;
         }
+        ensure!(
+            src.symlink_metadata()?.is_file(),
+            "patcher output is not a regular file: {}",
+            src.display()
+        );
+        fs::create_dir_all(dst.parent().context("missing generated output parent")?)?;
         move_file(&src, &dst)?;
     }
-
+    for rel_path in own_before {
+        if next_manifest.binary_search(rel_path).is_err() {
+            let source = generated.join(rel_path);
+            if source.is_file() {
+                fs::remove_file(source)?;
+            }
+        }
+    }
+    // Keep an empty directory for a successful stage with no outputs.
+    fs::create_dir_all(&generated)?;
     db.replace_patcher_stage_outputs(require_profile_id(profile)?, &stage.name, next_manifest)
         .await?;
+    project_outputs(game_mod_dir, &generated, next_manifest)
+}
 
-    if !next_manifest.is_empty() {
-        game_plugin
-            .deploy_to_install_at(&generated, install_dir, prefix)
-            .with_context(|| {
-                format!(
-                    "failed to project generated output for patcher stage '{}'",
-                    stage.name
-                )
-            })?;
+// Patchers emit paths relative to their mod root, not base deploy routing paths.
+pub(super) fn output_path(root: &Path, rel_path: &str) -> Result<PathBuf> {
+    let relative = Path::new(rel_path);
+    ensure!(
+        !relative.as_os_str().is_empty()
+            && relative
+                .components()
+                .all(|c| matches!(c, Component::Normal(_))),
+        "invalid patcher output path: {rel_path}"
+    );
+    let dest = case_match_path(root, relative)?;
+    let mut parent = dest.parent();
+    while let Some(dir) = parent.filter(|dir| *dir != root) {
+        match dir.symlink_metadata() {
+            Ok(metadata) => ensure!(
+                metadata.is_dir(),
+                "patcher output parent is not a directory: {}",
+                dir.display()
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        parent = dir.parent();
     }
-    db.mark_patcher_stage_cache_success(require_profile_id(profile)?, &stage.name, cache_key)
-        .await?;
+    Ok(dest)
+}
+
+pub(super) fn check_output_destination(dest: &Path, source: &Path) -> Result<()> {
+    match dest.symlink_metadata() {
+        Ok(_) => ensure!(
+            fs::read_link(dest).is_ok_and(|link| link == source),
+            "patcher output would replace an unowned file: {}",
+            dest.display()
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
     Ok(())
 }
 
-pub(super) fn remove_rel_paths(root: &Path, rel_paths: &[String]) -> Result<()> {
-    for rel_path in rel_paths {
-        let path = root.join(rel_path);
-        if path.symlink_metadata().is_ok() {
-            fs::remove_file(&path)
-                .with_context(|| format!("failed to remove managed output {}", path.display()))?;
-            remove_empty_parents(root, path.parent());
+pub(super) fn project_outputs(root: &Path, generated: &Path, manifest: &[String]) -> Result<()> {
+    for rel_path in manifest {
+        let dest = output_path(root, rel_path)?;
+        let source = generated.join(rel_path);
+        if !source.is_file() {
+            continue;
+        }
+        check_output_destination(&dest, &source)?;
+        if !dest.is_symlink() {
+            fs::create_dir_all(dest.parent().context("missing live output parent")?)?;
+            symlink(&source, &dest)?;
         }
     }
     Ok(())
 }
 
-pub(super) fn patcher_cache_key(stage: &PatcherStageRow, load_order: &str) -> Result<String> {
+pub(super) fn patcher_cache_key(
+    stage: &PatcherStageRow,
+    load_order: &str,
+    inputs: &HashMap<String, FileFingerprint>,
+    own_before: &HashSet<String>,
+) -> Result<String> {
+    let inputs: std::collections::BTreeMap<_, _> = inputs
+        .iter()
+        .filter(|(path, _)| !own_before.contains(*path))
+        .map(|(path, fingerprint)| (path, &fingerprint.sha256))
+        .collect();
     let settings_json = serde_json::to_string(&stage.settings)
         .context("failed to serialize patcher settings for cache key")?;
     let payload = serde_json::json!({
@@ -169,6 +248,7 @@ pub(super) fn patcher_cache_key(stage: &PatcherStageRow, load_order: &str) -> Re
         "settings": settings_json,
         "output_mod": &stage.output_mod,
         "load_order": load_order,
+        "inputs": inputs,
     });
     Ok(sha256_hex(payload.to_string().as_bytes()))
 }
@@ -212,18 +292,6 @@ pub(super) fn patcher_time_id() -> String {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     format!("{}{:09}", now.as_secs(), now.subsec_nanos())
-}
-
-pub(super) fn remove_empty_parents(root: &Path, mut current: Option<&Path>) {
-    while let Some(dir) = current {
-        if dir == root {
-            break;
-        }
-        match fs::remove_dir(dir) {
-            Ok(()) => current = dir.parent(),
-            Err(_) => break,
-        }
-    }
 }
 
 pub(super) fn move_file(src: &Path, dst: &Path) -> Result<()> {

@@ -10,9 +10,9 @@ use modde_core::profile::{Profile, ProfileManager};
 use modde_core::{ModdeDb, PatcherStageRow, PatcherStageSettings, paths};
 
 use super::fs_ops::{
-    compute_next_manifest, copy_dir_recursive, install_managed_output, patcher_cache_key,
-    patcher_time_id, remove_dir_if_exists, remove_rel_paths, require_profile_id, snapshot_dir,
-    stage_generated_dir, write_load_order,
+    check_output_destination, compute_next_manifest, copy_dir_recursive, install_managed_output,
+    output_path, patcher_cache_key, patcher_time_id, project_outputs, remove_dir_if_exists,
+    require_profile_id, snapshot_dir, stage_generated_dir, write_load_order,
 };
 use super::process::{run_command_stage, run_synthesis_stage};
 
@@ -44,26 +44,22 @@ pub async fn run_enabled_pipeline(
     let game_mod_dir = game_plugin
         .mod_root_at(install_dir, prefix)
         .context("failed to resolve game mod root for patcher pipeline")?;
-    let stages = pm.db().list_patcher_stages(profile_id).await?;
-    let enabled: Vec<PatcherStageRow> = stages.into_iter().filter(|stage| stage.enabled).collect();
+    let enabled = validated_enabled_stages(pm, profile, game_plugin).await?;
+    if enabled.is_empty() {
+        return Ok(PatcherRun::default());
+    }
     let original_manifests = load_stage_manifests(pm.db(), profile_id, &enabled).await?;
+    let owned = plan_output_reset(pm.db(), profile, &enabled, &game_mod_dir).await?;
     let backup = backup_generated_outputs(profile, &enabled)?;
-
-    reset_managed_outputs(
-        pm.db(),
-        profile,
-        &enabled,
-        game_plugin,
-        install_dir,
-        prefix,
-        &game_mod_dir,
-    )
-    .await?;
+    for path in owned {
+        fs::remove_file(path)?;
+    }
 
     let mut manifests = original_manifests.clone();
     let mut report = PatcherRun::default();
+    let mut successes = Vec::new();
     for stage in &enabled {
-        match run_stage(
+        match run_stage_inner(
             pm.db(),
             profile,
             game_plugin,
@@ -75,28 +71,54 @@ pub async fn run_enabled_pipeline(
         )
         .await
         {
-            Ok(StageOutcome::Ran) => report.ran += 1,
-            Ok(StageOutcome::CacheHit) => report.skipped.push(stage.name.clone()),
+            Ok(Some(key)) => {
+                report.ran += 1;
+                successes.push((&stage.name, key));
+            }
+            Ok(None) => report.skipped.push(stage.name.clone()),
             Err(error) => {
                 restore_patcher_pipeline(
                     pm.db(),
                     profile,
                     &enabled,
-                    game_plugin,
-                    install_dir,
-                    prefix,
                     &game_mod_dir,
                     &original_manifests,
                     &backup,
                 )
-                .await?;
+                .await
+                .with_context(|| {
+                    format!("patcher pipeline failed: {error:#}; restoring previous outputs failed")
+                })?;
                 return Err(error);
             }
         }
     }
+    for (stage, key) in successes {
+        pm.db()
+            .mark_patcher_stage_cache_success(profile_id, stage, &key)
+            .await?;
+    }
     remove_dir_if_exists(&backup.root)?;
 
     Ok(report)
+}
+
+/// Read and validate only enabled stages from the local profile database.
+pub async fn validated_enabled_stages(
+    pm: &ProfileManager,
+    profile: &Profile,
+    plugin: &dyn crate::GamePlugin,
+) -> Result<Vec<PatcherStageRow>> {
+    let Some(id) = profile.id else {
+        return Ok(Vec::new());
+    };
+    let mut stages = pm.db().list_patcher_stages(id).await?;
+    stages.retain(|stage| stage.enabled);
+    for stage in &stages {
+        validate_stage_definition(stage)?;
+        validate_stage_runtime(stage, profile, plugin)?;
+    }
+    Ok(stages)
 }
 
 #[derive(Debug)]
@@ -133,13 +155,13 @@ pub(super) async fn restore_patcher_pipeline(
     db: &ModdeDb,
     profile: &Profile,
     stages: &[PatcherStageRow],
-    game_plugin: &dyn crate::GamePlugin,
-    install_dir: &Path,
-    prefix: Option<&Path>,
     game_mod_dir: &Path,
     manifests: &HashMap<String, Vec<String>>,
     backup: &PatcherPipelineBackup,
 ) -> Result<()> {
+    for path in plan_output_reset(db, profile, &[], game_mod_dir).await? {
+        fs::remove_file(path)?;
+    }
     for stage in stages {
         let generated = stage_generated_dir(profile, &stage.name);
         if generated.exists() {
@@ -158,16 +180,7 @@ pub(super) async fn restore_patcher_pipeline(
         )
         .await?;
     }
-    reset_managed_outputs(
-        db,
-        profile,
-        stages,
-        game_plugin,
-        install_dir,
-        prefix,
-        game_mod_dir,
-    )
-    .await?;
+    reset_managed_outputs(db, profile, stages, game_mod_dir).await?;
     remove_dir_if_exists(&backup.root)
 }
 
@@ -193,37 +206,40 @@ pub async fn reset_managed_outputs(
     db: &ModdeDb,
     profile: &Profile,
     stages: &[PatcherStageRow],
-    game_plugin: &dyn crate::GamePlugin,
-    install_dir: &Path,
-    prefix: Option<&Path>,
     game_mod_dir: &Path,
 ) -> Result<()> {
-    if let Some(profile_id) = profile.id {
-        let existing = db.list_all_patcher_stage_outputs(profile_id).await?;
-        let mut rel_paths = existing
-            .into_iter()
-            .map(|row| row.rel_path)
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        rel_paths.sort();
-        remove_rel_paths(game_mod_dir, &rel_paths)?;
+    for path in plan_output_reset(db, profile, stages, game_mod_dir).await? {
+        fs::remove_file(path)?;
     }
-
-    for stage in stages {
-        let generated = stage_generated_dir(profile, &stage.name);
-        if generated.exists() {
-            game_plugin
-                .deploy_to_install_at(&generated, install_dir, prefix)
-                .with_context(|| {
-                    format!(
-                        "failed to project managed patcher output for stage '{}'",
-                        stage.name
-                    )
-                })?;
-        }
+    let Some(id) = profile.id else {
+        return Ok(());
+    };
+    for (stage, paths) in load_stage_manifests(db, id, stages).await? {
+        project_outputs(game_mod_dir, &stage_generated_dir(profile, &stage), &paths)?;
     }
     Ok(())
+}
+
+async fn plan_output_reset(
+    db: &ModdeDb,
+    profile: &Profile,
+    enabled: &[PatcherStageRow],
+    game_mod_dir: &Path,
+) -> Result<Vec<PathBuf>> {
+    let Some(id) = profile.id else {
+        return Ok(Vec::new());
+    };
+    let mut owned = Vec::new();
+    for row in db.list_all_patcher_stage_outputs(id).await? {
+        let generated = stage_generated_dir(profile, &row.stage_name).join(&row.rel_path);
+        let dest = output_path(game_mod_dir, &row.rel_path)?;
+        if fs::read_link(&dest).is_ok_and(|link| link == generated) {
+            owned.push(dest);
+        } else if enabled.iter().any(|stage| stage.name == row.stage_name) {
+            check_output_destination(&dest, &generated)?;
+        }
+    }
+    Ok(owned)
 }
 
 pub async fn run_stage(
@@ -236,31 +252,7 @@ pub async fn run_stage(
     stage: &PatcherStageRow,
     manifests: &mut HashMap<String, Vec<String>>,
 ) -> Result<StageOutcome> {
-    validate_stage_definition(stage)?;
-    validate_stage_runtime(stage, profile, game_plugin)?;
-
-    let before = snapshot_dir(game_mod_dir).await?;
-    let execution = execute_stage(db, profile, install_dir, game_mod_dir, stage).await?;
-    if execution.skipped {
-        tracing::info!(stage = %stage.name, "skipped patcher stage (cache hit)");
-        return Ok(StageOutcome::CacheHit);
-    }
-    let after = snapshot_dir(game_mod_dir).await?;
-
-    let own_before = manifests
-        .get(&stage.name)
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .collect::<HashSet<_>>();
-    let other_owned = manifests
-        .iter()
-        .filter(|(stage_name, _)| *stage_name != &stage.name)
-        .flat_map(|(_, rel_paths)| rel_paths.iter().cloned())
-        .collect::<HashSet<_>>();
-
-    let next_manifest = compute_next_manifest(&before, &after, &own_before, &other_owned, stage)?;
-    install_managed_output(
+    let result = run_stage_inner(
         db,
         profile,
         game_plugin,
@@ -268,13 +260,88 @@ pub async fn run_stage(
         prefix,
         game_mod_dir,
         stage,
-        &own_before,
-        &next_manifest,
-        &execution.cache_key,
+        manifests,
     )
     .await?;
+    if let Some(key) = result {
+        db.mark_patcher_stage_cache_success(require_profile_id(profile)?, &stage.name, &key)
+            .await?;
+        Ok(StageOutcome::Ran)
+    } else {
+        Ok(StageOutcome::CacheHit)
+    }
+}
+
+async fn run_stage_inner(
+    db: &ModdeDb,
+    profile: &Profile,
+    game_plugin: &dyn crate::GamePlugin,
+    install_dir: &Path,
+    prefix: Option<&Path>,
+    game_mod_dir: &Path,
+    stage: &PatcherStageRow,
+    manifests: &mut HashMap<String, Vec<String>>,
+) -> Result<Option<String>> {
+    validate_stage_definition(stage)?;
+    validate_stage_runtime(stage, profile, game_plugin)?;
+
+    let generated = stage_generated_dir(profile, &stage.name);
+    let previous = manifests
+        .get(&stage.name)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    project_outputs(game_mod_dir, &generated, previous)?;
+    let before = snapshot_dir(game_mod_dir).await?;
+    let mut previous_names = HashMap::new();
+    for path in previous {
+        let dest = output_path(game_mod_dir, path)?;
+        let live_name = dest
+            .strip_prefix(game_mod_dir)?
+            .to_string_lossy()
+            .into_owned();
+        previous_names.insert(live_name, path);
+    }
+    let own_before: HashSet<_> = previous_names.keys().cloned().collect();
+    let execution = execute_stage(
+        db,
+        profile,
+        game_plugin,
+        install_dir,
+        prefix,
+        game_mod_dir,
+        stage,
+        &before,
+        &own_before,
+        previous,
+    )
+    .await?;
+    let Some(cache_key) = execution else {
+        tracing::info!(stage = %stage.name, "skipped patcher stage (cache hit)");
+        return Ok(None);
+    };
+    let after = snapshot_dir(game_mod_dir).await?;
+    let other_owned = manifests
+        .iter()
+        .filter(|(stage_name, _)| *stage_name != &stage.name)
+        .flat_map(|(_, rel_paths)| rel_paths.iter().cloned())
+        .collect::<HashSet<_>>();
+
+    let mut next_manifest =
+        compute_next_manifest(&before, &after, &own_before, &other_owned, stage)?;
+    for path in &mut next_manifest {
+        if let Some(&prior_name) = previous_names.get(path) {
+            path.clone_from(prior_name);
+        } else {
+            anyhow::ensure!(
+                output_path(game_mod_dir, path)? == game_mod_dir.join(&*path),
+                "ambiguous casing of new patcher output: {path}"
+            );
+        }
+    }
+    next_manifest.sort();
+    install_managed_output(db, profile, game_mod_dir, stage, previous, &next_manifest).await?;
     manifests.insert(stage.name.clone(), next_manifest);
-    Ok(StageOutcome::Ran)
+    Ok(Some(cache_key))
 }
 
 pub fn validate_synthesis_game(profile: &Profile) -> Result<()> {
@@ -290,6 +357,11 @@ pub fn validate_synthesis_game(profile: &Profile) -> Result<()> {
 }
 
 pub fn validate_stage_definition(stage: &PatcherStageRow) -> Result<()> {
+    anyhow::ensure!(
+        modde_core::fs::safe_file_name(&stage.name) == Some(stage.name.as_str()),
+        "invalid patcher stage name: '{}'",
+        stage.name
+    );
     match &stage.settings {
         PatcherStageSettings::SynthesisCli(settings) => {
             validate_file(
@@ -368,10 +440,15 @@ pub(super) fn validate_file(
 pub(super) async fn execute_stage(
     db: &ModdeDb,
     profile: &Profile,
+    plugin: &dyn crate::GamePlugin,
     install_dir: &Path,
+    prefix: Option<&Path>,
     game_mod_dir: &Path,
     stage: &PatcherStageRow,
-) -> Result<StageExecution> {
+    inputs: &HashMap<String, super::FileFingerprint>,
+    own_before: &HashSet<String>,
+    manifest: &[String],
+) -> Result<Option<String>> {
     let work_dir = paths::modde_cache_dir()
         .join("patchers")
         .join(profile.game_id.as_str())
@@ -379,15 +456,15 @@ pub(super) async fn execute_stage(
         .join(&stage.name);
     fs::create_dir_all(&work_dir)?;
     let load_order_path = work_dir.join("load-order.txt");
-    write_load_order(db, profile, &load_order_path).await?;
+    write_load_order(db, profile, &load_order_path, plugin, prefix).await?;
     let load_order = fs::read_to_string(&load_order_path)?;
-    let cache_key = patcher_cache_key(stage, &load_order)?;
+    let cache_key = patcher_cache_key(stage, &load_order, inputs, own_before)?;
     let generated = stage_generated_dir(profile, &stage.name);
-    if stage.last_cache_key.as_deref() == Some(cache_key.as_str()) && generated.exists() {
-        return Ok(StageExecution {
-            cache_key,
-            skipped: true,
-        });
+    if stage.last_cache_key.as_deref() == Some(cache_key.as_str())
+        && generated.is_dir()
+        && manifest.iter().all(|path| generated.join(path).is_file())
+    {
+        return Ok(None);
     }
     if work_dir.exists() {
         fs::remove_dir_all(&work_dir)?;
@@ -421,14 +498,5 @@ pub(super) async fn execute_stage(
         }
         PatcherStageSettings::RustNative => unreachable!("validated before execution"),
     }
-    Ok(StageExecution {
-        cache_key,
-        skipped: false,
-    })
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct StageExecution {
-    cache_key: String,
-    skipped: bool,
+    Ok(Some(cache_key))
 }

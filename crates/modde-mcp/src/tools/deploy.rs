@@ -217,6 +217,17 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
     let prefix = prefix.as_deref();
     let target = plugin.mod_root_at(&install, prefix)?;
     let profiles = state.data_dir.join("profiles");
+    let run_patchers = if write && matches!(input.action, Action::Deploy) {
+        let enabled =
+            modde_games::patcher::validated_enabled_stages(&state.profiles, &profile, plugin)
+                .await?;
+        if !enabled.is_empty() {
+            state.production_paths()?;
+        }
+        !enabled.is_empty()
+    } else {
+        false
+    };
     if let ProfileSource::Wabbajack { manifest_hash } = &profile.source {
         let package_staging = state.data_dir.join("staging").join(&profile.name);
         if matches!(input.action, Action::Verify) {
@@ -240,6 +251,17 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
             plugin
                 .post_deploy_at(&install, prefix)
                 .context("post-deployment hook failed after Wabbajack deploy")?;
+            if run_patchers {
+                modde_games::patcher::run_enabled_pipeline(
+                    &state.profiles,
+                    &profile,
+                    plugin,
+                    &install,
+                    prefix,
+                )
+                .await
+                .context("patcher pipeline failed")?;
+            }
         }
         return Ok(
             json!({"dry_run": !write, "profile": profile.name, "staging": package_staging, "destination": install}),
@@ -484,6 +506,17 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
                 steam_launch_options =
                     Some(format!("WINEDLLOVERRIDES=\"{override_value}\" %command%"));
             }
+        }
+        if run_patchers {
+            modde_games::patcher::run_enabled_pipeline(
+                &state.profiles,
+                &profile,
+                plugin,
+                &install,
+                prefix,
+            )
+            .await
+            .context("patcher pipeline failed")?;
         }
     }
     Ok(
@@ -999,16 +1032,7 @@ async fn patcher(state: &State, input: PatcherInput) -> Result<Value> {
     } else {
         let root = plugin.mod_root_at(&install, prefix)?;
         let enabled = stages.into_iter().filter(|s| s.enabled).collect::<Vec<_>>();
-        modde_games::patcher::reset_managed_outputs(
-            state.db(),
-            &profile,
-            &enabled,
-            plugin,
-            &install,
-            prefix,
-            &root,
-        )
-        .await?;
+        modde_games::patcher::reset_managed_outputs(state.db(), &profile, &enabled, &root).await?;
         Ok(json!({"restored": files, "profile": profile.name}))
     }
 }

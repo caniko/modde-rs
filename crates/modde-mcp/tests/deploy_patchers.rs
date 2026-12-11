@@ -1,0 +1,322 @@
+#![cfg(target_os = "linux")]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use modde_core::{
+    CommandSettings, GameId, ModdeDb, PatcherStageRow, PatcherStageSettings, Profile, ProfileSource,
+};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+
+struct Mcp {
+    _child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+}
+
+impl Mcp {
+    async fn start(root: &Path) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_modde-mcp"))
+            .env("XDG_DATA_HOME", root)
+            .env("XDG_CONFIG_HOME", root)
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .env("MODDE_DATABASE_BACKEND", "sqlite")
+            .env_remove("MODDE_DATABASE_URL")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut mcp = Self {
+            input: child.stdin.take().unwrap(),
+            output: BufReader::new(child.stdout.take().unwrap()),
+            _child: child,
+        };
+        let reply = mcp
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "fixture", "version": "1"}
+                }),
+            )
+            .await;
+        assert_eq!(reply["result"]["serverInfo"]["name"], "modde-mcp");
+        mcp.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+            .await;
+        mcp
+    }
+
+    async fn send(&mut self, message: Value) {
+        self.input
+            .write_all(format!("{message}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Value {
+        self.send(json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
+            .await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let mut line = String::new();
+                assert_ne!(self.output.read_line(&mut line).await.unwrap(), 0);
+                let value: Value = serde_json::from_str(&line).unwrap();
+                if value["id"] == 1 {
+                    return value;
+                }
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn deploy(
+        &mut self,
+        profile: &Profile,
+        install: &Path,
+        prefix: &Path,
+        action: &str,
+        dry_run: bool,
+    ) -> Value {
+        self.request(
+            "tools/call",
+            json!({
+                "name": "deploy_manage",
+                "arguments": {"game_id": profile.game_id, "profile": profile.name,
+                    "game_dir": install, "prefix": prefix, "action": action, "dry_run": dry_run}
+            }),
+        )
+        .await
+    }
+}
+
+fn assert_success(reply: &Value) {
+    assert!(
+        reply["result"].is_object() && reply["result"]["isError"] != true,
+        "{reply}"
+    );
+}
+
+async fn setup(root: &Path, source: ProfileSource) -> (ModdeDb, Profile) {
+    fs::create_dir(root.join("modde")).unwrap();
+    let db = ModdeDb::open_at(&root.join("modde/modde.db"))
+        .await
+        .unwrap();
+    let mut profile = Profile {
+        id: None,
+        name: "fixture".into(),
+        game_id: GameId::from("baldurs-gate3"),
+        source,
+        mods: Vec::new(),
+        overrides: root.join("modde/profiles/fixture/overrides"),
+        load_order_rules: Default::default(),
+        load_order_lock: None,
+    };
+    profile.id = Some(db.create_profile(&profile).await.unwrap());
+    (db, profile)
+}
+
+fn command(
+    profile: &Profile,
+    name: &str,
+    enabled: bool,
+    index: i64,
+    shell: PathBuf,
+    script: &str,
+) -> PatcherStageRow {
+    PatcherStageRow::new(
+        profile.id.unwrap(),
+        name,
+        enabled,
+        index,
+        PatcherStageSettings::Command(CommandSettings {
+            executable: shell,
+            args: vec!["-ec".into(), script.into()],
+            environment: Default::default(),
+            working_dir: None,
+        }),
+        format!("{name}-output"),
+    )
+    .unwrap()
+}
+
+const SH: &str = "/bin/sh";
+
+#[tokio::test]
+async fn normal_deploy_validates_then_projects_patchers_and_refreshes_stale_cache() {
+    let Some(plugin) = modde_games::resolve_game_plugin("baldurs-gate3") else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let (db, profile) = setup(root.path(), ProfileSource::default()).await;
+    let install = root.path().join("game");
+    let other_install = root.path().join("other-game");
+    let prefix = root.path().join("prefix");
+    let other_prefix = root.path().join("other-prefix");
+    let mods = plugin.mod_root_at(&install, Some(&prefix)).unwrap();
+    let other_mods = plugin
+        .mod_root_at(&other_install, Some(&other_prefix))
+        .unwrap();
+    for path in [&install, &other_install, &profile.overrides] {
+        fs::create_dir_all(path).unwrap();
+    }
+    let base = profile.overrides.join("base.txt");
+    fs::write(&base, b"base-v1").unwrap();
+    db.save_patcher_stage(&command(&profile, "first", true, 0, SH.into(),
+        r#"cat "$MODDE_PATCHER_DATA_DIR/base.txt" > "$MODDE_PATCHER_DATA_DIR/intermediate.txt"; printf x >> first-runs"#)).await.unwrap();
+    let unavailable = root.path().join("not-installed");
+    db.save_patcher_stage(&command(
+        &profile,
+        "second",
+        true,
+        1,
+        unavailable.clone(),
+        "exit 97",
+    ))
+    .await
+    .unwrap();
+    let mut mcp = Mcp::start(root.path()).await;
+    for (action, dry_run) in [("preview", false), ("deploy", true), ("verify", false)] {
+        assert_success(
+            &mcp.deploy(&profile, &install, &prefix, action, dry_run)
+                .await,
+        );
+    }
+    let reply = mcp
+        .deploy(&profile, &install, &prefix, "deploy", false)
+        .await;
+    assert!(
+        reply
+            .to_string()
+            .contains("missing required patcher command executable"),
+        "{reply}"
+    );
+    assert!(!mods.exists());
+    assert!(!install.join("first-runs").exists());
+
+    db.save_patcher_stage(&command(&profile, "second", true, 1, SH.into(),
+        r#"cat "$MODDE_PATCHER_DATA_DIR/intermediate.txt" > "$MODDE_PATCHER_DATA_DIR/final.txt"; printf x >> second-runs"#)).await.unwrap();
+    db.save_patcher_stage(&command(
+        &profile,
+        "disabled",
+        false,
+        2,
+        unavailable,
+        "exit 98",
+    ))
+    .await
+    .unwrap();
+    assert_success(
+        &mcp.deploy(&profile, &install, &prefix, "deploy", false)
+            .await,
+    );
+    assert_eq!(fs::read(mods.join("final.txt")).unwrap(), b"base-v1");
+    assert_eq!(fs::read(install.join("first-runs")).unwrap(), b"x");
+    assert_eq!(fs::read(install.join("second-runs")).unwrap(), b"x");
+
+    fs::create_dir_all(&other_mods).unwrap();
+    let other_output = other_mods.join("final.txt");
+    fs::write(&other_output, b"unowned").unwrap();
+    let reply = mcp
+        .deploy(&profile, &other_install, &other_prefix, "deploy", false)
+        .await;
+    assert!(reply.to_string().contains("unowned file"), "{reply}");
+    assert_eq!(fs::read(&other_output).unwrap(), b"unowned");
+    assert!(!other_install.join("first-runs").exists());
+    fs::remove_file(&other_output).unwrap();
+    assert_success(
+        &mcp.deploy(&profile, &other_install, &other_prefix, "deploy", false)
+            .await,
+    );
+    assert_eq!(fs::read(&other_output).unwrap(), b"base-v1");
+    assert!(!other_install.join("first-runs").exists());
+    assert!(!other_install.join("second-runs").exists());
+
+    fs::write(&base, b"base-v2").unwrap();
+    assert_success(
+        &mcp.deploy(&profile, &install, &prefix, "deploy", false)
+            .await,
+    );
+    assert_eq!(fs::read(mods.join("final.txt")).unwrap(), b"base-v2");
+    assert_eq!(fs::read(install.join("first-runs")).unwrap(), b"xx");
+    assert_eq!(fs::read(install.join("second-runs")).unwrap(), b"xx");
+}
+
+#[tokio::test]
+async fn wabbajack_redeploy_reports_patcher_failures_after_projecting_base() {
+    let Some(plugin) = modde_games::resolve_game_plugin("baldurs-gate3") else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let (db, profile) = setup(
+        root.path(),
+        ProfileSource::Wabbajack {
+            manifest_hash: "a".repeat(64),
+        },
+    )
+    .await;
+    let install = root.path().join("game");
+    let prefix = root.path().join("prefix");
+    let mods = plugin.mod_root_at(&install, Some(&prefix)).unwrap();
+    let wabbajack = root.path().join("modde/staging/fixture/mods/base");
+    for path in [&install, &wabbajack, &mods] {
+        fs::create_dir_all(path).unwrap();
+    }
+    fs::write(wabbajack.join("wabbajack.txt"), b"package").unwrap();
+    let mut mcp = Mcp::start(root.path()).await;
+    db.save_patcher_stage(&command(
+        &profile,
+        "package",
+        true,
+        0,
+        root.path().join("missing"),
+        "exit 98",
+    ))
+    .await
+    .unwrap();
+    let failed = mcp
+        .deploy(&profile, &install, &prefix, "deploy", false)
+        .await;
+    assert!(
+        failed
+            .to_string()
+            .contains("missing required patcher command executable"),
+        "{failed}"
+    );
+    assert!(!install.join("wabbajack.txt").exists());
+    db.save_patcher_stage(&command(
+        &profile,
+        "package",
+        true,
+        0,
+        SH.into(),
+        "test -f wabbajack.txt && exit 97; exit 98",
+    ))
+    .await
+    .unwrap();
+    let failed = mcp
+        .deploy(&profile, &install, &prefix, "deploy", false)
+        .await;
+    assert!(failed.to_string().contains("Some(97)"), "{failed}");
+    db.save_patcher_stage(&command(
+        &profile,
+        "package",
+        true,
+        0,
+        SH.into(),
+        r#"cat wabbajack.txt > "$MODDE_PATCHER_DATA_DIR/generated.txt""#,
+    ))
+    .await
+    .unwrap();
+    assert_success(
+        &mcp.deploy(&profile, &install, &prefix, "deploy", false)
+            .await,
+    );
+    assert_eq!(fs::read(mods.join("generated.txt")).unwrap(), b"package");
+}
