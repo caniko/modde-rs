@@ -1,11 +1,15 @@
+use std::collections::HashSet;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use fomod_oxide::{DeclarativeConfig, ModuleConfig};
-use modde_core::installer::{self, InstallMethod, InstallProbe};
+use modde_core::installer::{
+    self, InstallMethod, InstallPlan, InstallProbe, InstallStatus, StagedFile,
+};
 use modde_core::nexus_id::validate_game_domain;
+use modde_core::profile::Profile;
 use modde_core::{EnabledMod, GameId, LoadOrderLock, LockReason, NexusModId, ProfileSource};
 use modde_sources::nexus::{
     api::{NexusApi, NexusMod, NexusModFile},
@@ -13,7 +17,7 @@ use modde_sources::nexus::{
 };
 use rmcp::{handler::server::wrapper::Parameters, tool, tool_router};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{ModdeMcpServer, State, ToolResult, dry_run_default, encode, required, respond};
@@ -213,6 +217,10 @@ async fn collection(state: &State, input: CollectionInput) -> Result<Value> {
         !manifest.mods.iter().any(|m| m.patch.is_some()),
         "this collection requires patch artifacts; import it with a patch-aware installer"
     );
+    let mut collection = CollectionProfile {
+        profile,
+        installed: Vec::with_capacity(plan.artifacts.len()),
+    };
     let store = state.data_dir.join("store");
     for artifact in plan.artifacts {
         let (
@@ -250,7 +258,7 @@ async fn collection(state: &State, input: CollectionInput) -> Result<Value> {
                 let tmp = tempfile::tempdir()?;
                 let archive = tmp.path().join(filename);
                 super::mods::download(&client, &url, &archive).await?;
-                let game = profile.game_id.clone();
+                let game = collection.profile.game_id.clone();
                 let (install, held_guard) = tokio::task::spawn_blocking(move || {
                     let _tmp = tmp;
                     let install =
@@ -262,37 +270,51 @@ async fn collection(state: &State, input: CollectionInput) -> Result<Value> {
                 install
             }
         };
-        profile.mods.push(EnabledMod {
-            mod_id: id,
-            display_name: Some(artifact.display_name),
-            enabled: artifact.enabled_by_default,
-            version: artifact.display_version,
-            nexus_mod_id: Some(mod_id),
-            nexus_file_id: Some(file_id),
-            nexus_game_domain: Some(domain.clone()),
-            fomod_config: match &install.method {
-                InstallMethod::Fomod { config_toml, .. } => config_toml.clone(),
-                _ => None,
+        collection.add(
+            EnabledMod {
+                mod_id: id,
+                display_name: Some(artifact.display_name),
+                enabled: artifact.enabled_by_default,
+                version: artifact.display_version,
+                nexus_mod_id: Some(mod_id),
+                nexus_file_id: Some(file_id),
+                nexus_game_domain: Some(domain.clone()),
+                ..Default::default()
             },
-            install_method: Some(install.method),
-            source_archive_hash: Some(install.source_archive_hash),
-            ..Default::default()
-        });
+            install,
+        );
     }
-    let id = state.profiles.create(&profile).await?;
-    Ok(json!({"dry_run": false, "id": id, "profile": profile}))
+    let id = collection.publish(state).await?;
+    Ok(json!({"dry_run": false, "id": id, "profile": collection.profile}))
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-struct CollectionInstall {
-    method: InstallMethod,
-    source_archive_hash: String,
+struct CollectionProfile {
+    profile: Profile,
+    installed: Vec<(String, Vec<StagedFile>)>,
 }
 
-fn read_collection_install(
-    destination: &Path,
-    receipt: &Path,
-) -> Result<Option<CollectionInstall>> {
+impl CollectionProfile {
+    fn add(&mut self, mut entry: EnabledMod, plan: InstallPlan) {
+        if let InstallMethod::Fomod { config_toml, .. } = &plan.method {
+            entry.fomod_config.clone_from(config_toml);
+        }
+        entry.install_method = Some(plan.method);
+        entry.source_archive_hash = Some(plan.source_archive_hash);
+        entry.install_status = Some(InstallStatus::Installed);
+        self.installed
+            .push((entry.mod_id.clone(), plan.staged_files));
+        self.profile.mods.push(entry);
+    }
+
+    async fn publish(&self, state: &State) -> Result<i64> {
+        Ok(state
+            .db()
+            .create_profile_with_metadata(&self.profile, &self.installed, &[], &[])
+            .await?)
+    }
+}
+
+fn read_collection_install(destination: &Path, receipt: &Path) -> Result<Option<InstallPlan>> {
     match destination.symlink_metadata() {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
@@ -302,15 +324,83 @@ fn read_collection_install(
             destination.display()
         ),
     }
+    ensure!(
+        receipt.symlink_metadata()?.is_file(),
+        "collection install metadata is not a regular file: {}",
+        receipt.display()
+    );
     let data = std::fs::read(receipt).with_context(|| {
         format!(
             "cannot read collection install metadata {}",
             receipt.display()
         )
     })?;
-    Ok(Some(serde_json::from_slice(&data).with_context(|| {
-        format!("invalid collection install metadata {}", receipt.display())
-    })?))
+    let plan = serde_json::from_slice(&data)
+        .with_context(|| format!("invalid collection install metadata {}", receipt.display()))?;
+    validate_collection_install(&plan, destination)
+        .with_context(|| format!("invalid collection install metadata {}", receipt.display()))?;
+    Ok(Some(plan))
+}
+
+fn collection_relative_path(path: &str) -> Result<&Path> {
+    let relative = Path::new(path);
+    ensure!(
+        !path.is_empty()
+            && !path.contains(['\\', '\0'])
+            && relative
+                .components()
+                .all(|component| matches!(component, Component::Normal(_))),
+        "invalid collection file path: {path}"
+    );
+    Ok(relative)
+}
+
+fn validate_collection_install(plan: &InstallPlan, destination: &Path) -> Result<()> {
+    ensure!(
+        !plan.staged_files.is_empty(),
+        "collection artifact has no executed file manifest: {}",
+        destination.display()
+    );
+    ensure!(
+        plan.method.is_ready()
+            && plan.source_archive_hash.len() == 16
+            && plan
+                .source_archive_hash
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit()),
+        "collection artifact has invalid installer provenance: {}",
+        destination.display()
+    );
+    let mut seen = HashSet::with_capacity(plan.staged_files.len());
+    let mut path = destination.to_path_buf();
+    for file in &plan.staged_files {
+        let relative = collection_relative_path(&file.rel_path)?;
+        collection_relative_path(&file.origin_rel_path)?;
+        ensure!(
+            seen.insert(relative),
+            "duplicate collection file: {}",
+            file.rel_path
+        );
+        let mut components = relative.components().peekable();
+        while let Some(component) = components.next() {
+            path.push(component);
+            let metadata = path
+                .symlink_metadata()
+                .with_context(|| format!("cannot inspect collection file {}", path.display()))?;
+            ensure!(
+                if components.peek().is_some() {
+                    metadata.is_dir()
+                } else {
+                    metadata.is_file() && metadata.len() == file.size
+                },
+                "collection file differs from executed install: {}",
+                path.display()
+            );
+        }
+        path.clear();
+        path.push(destination);
+    }
+    Ok(())
 }
 
 fn stage_collection_archive(
@@ -318,7 +408,7 @@ fn stage_collection_archive(
     archive: &Path,
     destination: &Path,
     receipt: &Path,
-) -> Result<CollectionInstall> {
+) -> Result<InstallPlan> {
     let extracted = tempfile::tempdir()?;
     installer::extract_archive(archive, extracted.path())?;
     let probe = modde_games::resolve_game_plugin(game.as_str())
@@ -367,14 +457,11 @@ fn stage_collection_archive(
             .context("missing collection artifact ID")?,
     );
     installer::execute(&mut plan, extracted.path(), &staged)?;
-    let install = CollectionInstall {
-        method: plan.method,
-        source_archive_hash: plan.source_archive_hash,
-    };
+    validate_collection_install(&plan, &staged)?;
     // Readers require the directory too; an interrupted rename can be retried.
-    modde_core::library::atomic_json(receipt, &install)?;
+    modde_core::library::atomic_json(receipt, &plan)?;
     std::fs::rename(staged, destination)?;
-    Ok(install)
+    Ok(plan)
 }
 
 #[cfg(test)]
@@ -393,11 +480,21 @@ mod tests {
         zip.finish().unwrap();
     }
 
-    #[test]
-    fn collection_archive_stages_wrapper_overlay_without_touching_raw_artifact() {
+    #[tokio::test]
+    async fn collection_archive_exports_hashed_manifests_for_fresh_and_cached_installs() {
+        use modde_core::lockfile::{ExportOptions, export_profile_lock_at};
+        use modde_core::settings::AppSettings;
+
         let temp = tempfile::tempdir().unwrap();
+        let server =
+            ModdeMcpServer::with_settings(AppSettings::default(), temp.path().join("modde.db"))
+                .await
+                .unwrap();
+        let state = &server.state;
+        let game = GameId::from("unknown-game");
         let archive = temp.path().join("mod.zip");
         write_archive(&archive, &[("Wrapper/mod.dll", b"mod data")]);
+        let hash = installer::xxh64_file_hex(&archive).unwrap();
         let store = temp.path().join("store");
         let raw = store.join("nexus-collection-raw_test_1_2");
         std::fs::create_dir_all(raw.join("Wrapper")).unwrap();
@@ -410,21 +507,70 @@ mod tests {
         );
         let destination = store.join(&id);
         let receipt = temp.path().join(format!("{id}.json"));
-        stage_collection_archive(
-            &GameId::from("unknown-game"),
-            &archive,
-            &destination,
-            &receipt,
-        )
-        .unwrap();
+        assert!(
+            read_collection_install(&destination, &receipt)
+                .unwrap()
+                .is_none()
+        );
+        let fresh = stage_collection_archive(&game, &archive, &destination, &receipt).unwrap();
+        std::fs::remove_file(archive).unwrap();
         let cached = read_collection_install(&destination, &receipt)
             .unwrap()
             .unwrap();
-        assert!(matches!(cached.method, InstallMethod::DllOverlay { .. }));
-        assert_eq!(
-            cached.source_archive_hash,
-            installer::xxh64_file_hex(&archive).unwrap()
-        );
+        assert_eq!(cached.strip_prefix, fresh.strip_prefix);
+        for (name, plan) in [("fresh", fresh), ("cached", cached)] {
+            let mut profile =
+                super::super::profiles::new_profile(state, name.into(), game.clone()).unwrap();
+            profile.source = ProfileSource::NexusCollection {
+                slug: "fixture".into(),
+                version: "1".into(),
+            };
+            let mut collection = CollectionProfile {
+                profile,
+                installed: Vec::new(),
+            };
+            collection.add(
+                EnabledMod {
+                    mod_id: id.clone(),
+                    enabled: true,
+                    nexus_mod_id: Some(1_u64.into()),
+                    nexus_file_id: Some(2_u64.into()),
+                    nexus_game_domain: Some("test".into()),
+                    ..Default::default()
+                },
+                plan,
+            );
+            collection.publish(state).await.unwrap();
+            let persisted = state.db().load_profile(name, &game).await.unwrap();
+            assert_eq!(
+                persisted.mods[0].install_status,
+                Some(InstallStatus::Installed)
+            );
+            let lock = export_profile_lock_at(
+                state.db(),
+                &persisted,
+                ExportOptions {
+                    allow_incomplete: false,
+                },
+                temp.path(),
+            )
+            .await
+            .unwrap();
+            assert!(lock.payload.reproducible);
+            let entry = &lock.payload.mods[0];
+            assert!(matches!(
+                entry.install_method,
+                Some(InstallMethod::DllOverlay { .. })
+            ));
+            assert_eq!(entry.source_archive_hash.as_deref(), Some(hash.as_str()));
+            let [file] = entry.files.as_slice() else {
+                panic!("expected one locked file");
+            };
+            assert_eq!(file.rel_path, "__dll_overlay__/mod.dll");
+            assert_eq!(file.origin_rel_path, "Wrapper/mod.dll");
+            assert_eq!(file.size, 8);
+            assert_eq!(file.sha256, modde_core::hash::sha256_hex(b"mod data"));
+        }
         assert_eq!(
             std::fs::read(destination.join("__dll_overlay__/mod.dll")).unwrap(),
             b"mod data"
@@ -434,6 +580,51 @@ mod tests {
             std::fs::read(raw.join("Wrapper/mod.dll")).unwrap(),
             b"published raw data"
         );
+    }
+
+    #[test]
+    fn collection_archive_rejects_receipts_without_an_executed_manifest() {
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("mod.zip");
+        write_archive(&archive, &[("Wrapper/mod.dll", b"mod data")]);
+        let destination = temp.path().join("store").join("fixture");
+        let receipt = temp.path().join("receipt.json");
+        let plan =
+            stage_collection_archive(&"unknown-game".into(), &archive, &destination, &receipt)
+                .unwrap();
+        modde_core::library::atomic_json(
+            &receipt,
+            &json!({"method": plan.method, "source_archive_hash": plan.source_archive_hash}),
+        )
+        .unwrap();
+        let error = read_collection_install(&destination, &receipt).unwrap_err();
+        assert!(format!("{error:#}").contains("no executed file manifest"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collection_archive_rejects_unconfined_cached_manifest_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("mod.zip");
+        write_archive(&archive, &[("Wrapper/mod.dll", b"mod data")]);
+        let destination = temp.path().join("store").join("fixture");
+        let receipt = temp.path().join("receipt.json");
+        let mut plan =
+            stage_collection_archive(&"unknown-game".into(), &archive, &destination, &receipt)
+                .unwrap();
+        let rel_path = std::mem::replace(&mut plan.staged_files[0].rel_path, "../outside".into());
+        modde_core::library::atomic_json(&receipt, &plan).unwrap();
+        let error = read_collection_install(&destination, &receipt).unwrap_err();
+        assert!(format!("{error:#}").contains("invalid collection file path"));
+
+        plan.staged_files[0].rel_path = rel_path;
+        modde_core::library::atomic_json(&receipt, &plan).unwrap();
+        let outside = temp.path().join("outside");
+        let overlay = destination.join("__dll_overlay__");
+        std::fs::rename(&overlay, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &overlay).unwrap();
+        let error = read_collection_install(&destination, &receipt).unwrap_err();
+        assert!(format!("{error:#}").contains("differs from executed install"));
     }
 
     #[test]
