@@ -103,7 +103,7 @@ struct PatcherInput {
 #[tool_router(router = deploy_router, vis = "pub(crate)")]
 impl ModdeMcpServer {
     #[tool(
-        description = "Preview, deploy, hot-deploy, roll back, purge or verify profile files. Deploy and rollback run enabled local patchers. Writes default to dry-run."
+        description = "Preview, deploy, hot-deploy, roll back, purge or verify profile files. Verify checks staging and live links. Deploy and rollback run enabled local patchers. Writes default to dry-run."
     )]
     async fn deploy_manage(&self, Parameters(input): Parameters<DeployInput>) -> ToolResult {
         respond(deploy(&self.state, input).await)
@@ -406,11 +406,12 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
             "replaced_links": replaced_links(&normal, &live_alternate, &restored)}),
         );
     }
-    let old = read_farm(if !staging.is_dir() && legacy_live {
+    let active_staging = if !staging.is_dir() && legacy_live {
         &legacy_staging
     } else {
         &staging
-    })?;
+    };
+    let old = read_farm(active_staging)?;
     let order = resolver::resolve(&profile)?;
     let mut files = HashMap::new();
     let mut missing = Vec::new();
@@ -462,9 +463,19 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
             .filter(|(_, file)| !file.is_file())
             .map(|(name, _)| name)
             .collect::<Vec<_>>();
+        let missing_live_links = check_live_projection(
+            plugin.game_id(),
+            &install,
+            &target,
+            active_staging,
+            &farm.links,
+            &mut normal,
+        );
         return Ok(
             json!({"profile": profile.name, "missing_mods": missing, "unreadable_files": unreadable,
             "staging_matches": patch.is_empty(),
+            "live_matches": missing_live_links.is_empty() && normal.is_empty(),
+            "missing_live_links": missing_live_links, "unexpected_live_links": normal.keys().collect::<Vec<_>>(),
             "alternate_targets_match": alternate.iter().all(|(dest, source)| std::fs::read_link(dest).is_ok_and(|link| link == *source)),
             "file_count": farm.links.len() + alternate.len()}),
         );
@@ -679,6 +690,72 @@ fn remove_stale_alternate_links(
 }
 
 type LinkMap = BTreeMap<PathBuf, PathBuf>;
+
+/// Retire matching entries from the observed map, leaving unexpected links behind.
+fn check_live_projection(
+    game_id: &str,
+    install: &Path,
+    target: &Path,
+    staging: &Path,
+    files: &HashMap<String, PathBuf>,
+    observed: &mut LinkMap,
+) -> Vec<PathBuf> {
+    let top_level = game_id == "cyberpunk2077";
+    let mut remaining: HashSet<&Path> = files
+        .keys()
+        .map(|path| Path::new(path))
+        .filter_map(|path| {
+            if top_level {
+                path.iter().next().map(Path::new)
+            } else {
+                Some(path)
+            }
+        })
+        .collect();
+    let install = modde_core::library::normalized_path(install);
+    let target = modde_core::library::normalized_path(target);
+    // Match multi-root and directory-link projection, not the staging tree layout.
+    let base = if game_id == "witcher3"
+        && remaining.iter().any(|path| {
+            ["mods", "dlc", "bin", "content"]
+                .iter()
+                .any(|root| path.starts_with(root))
+        }) {
+        &install
+    } else {
+        &target
+    };
+    let destination = |relative: &Path| {
+        if game_id == "death-stranding-dc"
+            && let Ok(overlay) = relative.strip_prefix("__dll_overlay__")
+            && !overlay.as_os_str().is_empty()
+        {
+            return install.join(overlay);
+        }
+        base.join(relative)
+    };
+    observed.retain(|live, source| {
+        let Ok(relative) = source.strip_prefix(staging) else {
+            return true;
+        };
+        if !remaining.contains(relative) {
+            return true;
+        }
+        let expected = destination(relative);
+        let matches = if top_level {
+            live == &expected
+        } else {
+            live.as_os_str().eq_ignore_ascii_case(expected.as_os_str())
+        };
+        if matches {
+            remaining.remove(relative);
+        }
+        !matches
+    });
+    let mut missing: Vec<_> = remaining.into_iter().map(destination).collect();
+    missing.sort_unstable();
+    missing
+}
 
 fn managed_links(root: &Path, profiles: &Path, scoped: &Path, found: &mut LinkMap) -> Result<()> {
     let root = modde_core::library::normalized_path(root);
@@ -1241,6 +1318,9 @@ mod tests {
             ]),
         )
         .unwrap();
+        let legacy_verify = run(Action::Verify, "a", &first, &prefix, false).await;
+        assert_eq!(legacy_verify["staging_matches"], true);
+        assert_eq!(legacy_verify["live_matches"], true);
         run(Action::Deploy, "a", &second, &other_prefix, false).await;
 
         let preview = run(Action::Deploy, "b", &first, &prefix, true).await;
