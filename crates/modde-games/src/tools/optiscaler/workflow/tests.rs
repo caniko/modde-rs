@@ -37,7 +37,7 @@ async fn dry_run_apply_remove_and_restore_keep_manifest_in_sync() {
     let preview = configure(&db, id, root.path(), &options, OptiScalerHardware::RDNA3)
         .await
         .unwrap();
-    assert!(preview.blockers.is_empty());
+    assert_eq!(preview.blockers.len(), 0);
     assert_eq!(preview.wine_dll_overrides.as_deref(), Some("dxgi=n,b"));
     assert!(preview.write_files.contains(&PathBuf::from("dxgi.dll")));
     assert!(!root.path().join("dxgi.dll").exists());
@@ -74,12 +74,7 @@ async fn dry_run_apply_remove_and_restore_keep_manifest_in_sync() {
     assert!(removed.backup_dir.is_some());
     assert!(removed.wine_dll_overrides.is_none());
     assert!(!root.path().join("dxgi.dll").exists());
-    assert!(
-        db.load_applied_files(&typed, TOOL)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(db.load_applied_files(&typed, TOOL).await.unwrap().len(), 0);
     assert_eq!(
         std::fs::read(root.path().join("winmm.dll")).unwrap(),
         b"unrelated ASI loader"
@@ -117,13 +112,14 @@ async fn foreign_proxy_is_neither_detected_nor_overwritten() {
     let path = root.path().join("dxgi.dll");
     std::fs::write(&path, b"ReShade proxy").unwrap();
     let id = "control-ultimate-edition";
-    assert!(
+    assert_eq!(
         audit_game_optiscaler(&db, id, root.path())
             .await
             .unwrap()
             .detected
             .proxy_dlls
-            .is_empty()
+            .len(),
+        0
     );
     let error = configure_game_optiscaler(&db, id, root.path(), &options)
         .await
@@ -192,7 +188,7 @@ async fn witcher_preview_targets_dx12_and_honors_hardware_override() {
     )
     .await
     .unwrap();
-    assert!(preview.blockers.is_empty());
+    assert_eq!(preview.blockers.len(), 0);
     assert_eq!(preview.executable_dir, dx12.canonicalize().unwrap());
     assert_eq!(preview.config.get_str("fsr4_variant"), Some("latest_fp8"));
     assert!(
@@ -229,12 +225,13 @@ async fn prerequisites_require_opt_in_and_the_actual_dependency() {
             .any(|issue| issue.contains("Missing prerequisite"))
     );
     std::fs::write(dir.join("ReShade64.dll"), b"prerequisite").unwrap();
-    assert!(
+    assert_eq!(
         configure_game_optiscaler(&db, entry.id, root.path(), &options)
             .await
             .unwrap()
             .blockers
-            .is_empty()
+            .len(),
+        0
     );
     let online = wiki::lookup_by_game_id("deep-rock-galactic");
     assert!(policy_block(online, &options).is_some());
