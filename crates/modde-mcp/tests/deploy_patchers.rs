@@ -149,6 +149,83 @@ fn command(
 const SH: &str = "/bin/sh";
 
 #[tokio::test]
+async fn rollback_regenerates_and_purge_removes_only_owned_patcher_links() {
+    let Some(plugin) = modde_games::resolve_game_plugin("baldurs-gate3") else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let (db, mut profile) = setup(root.path(), ProfileSource::default()).await;
+    let install = root.path().join("game");
+    let prefix = root.path().join("prefix");
+    let mods = plugin.mod_root_at(&install, Some(&prefix)).unwrap();
+    fs::create_dir(&install).unwrap();
+    fs::create_dir_all(&profile.overrides).unwrap();
+    db.save_patcher_stage(&command(
+        &profile,
+        "patch",
+        true,
+        0,
+        SH.into(),
+        r#"printf x >> runs; cd "$MODDE_PATCHER_DATA_DIR"; cat base.txt > patched.txt; cat base.txt > replaced.txt"#,
+    ))
+    .await
+    .unwrap();
+    let mut mcp = Mcp::start(root.path()).await;
+    for version in ["first", "second"] {
+        let artifact = root.path().join("modde/store").join(version);
+        fs::create_dir_all(&artifact).unwrap();
+        fs::write(artifact.join("base.txt"), version).unwrap();
+        profile.mods = vec![modde_core::profile::EnabledMod {
+            mod_id: version.into(),
+            enabled: true,
+            ..Default::default()
+        }];
+        db.update_profile(&profile).await.unwrap();
+        assert_success(
+            &mcp.deploy(&profile, &install, &prefix, "deploy", false)
+                .await,
+        );
+        assert_eq!(
+            fs::read(mods.join("patched.txt")).unwrap(),
+            version.as_bytes()
+        );
+    }
+
+    assert_success(
+        &mcp.deploy(&profile, &install, &prefix, "rollback", true)
+            .await,
+    );
+    assert_eq!(fs::read(mods.join("patched.txt")).unwrap(), b"second");
+    assert_eq!(fs::read(install.join("runs")).unwrap(), b"xx");
+    assert_success(
+        &mcp.deploy(&profile, &install, &prefix, "rollback", false)
+            .await,
+    );
+    assert_eq!(fs::read(mods.join("base.txt")).unwrap(), b"first");
+    assert_eq!(fs::read(mods.join("patched.txt")).unwrap(), b"first");
+    assert_eq!(fs::read(install.join("runs")).unwrap(), b"xxx");
+
+    let generated = fs::read_link(mods.join("patched.txt")).unwrap();
+    fs::remove_file(mods.join("replaced.txt")).unwrap();
+    fs::write(mods.join("replaced.txt"), b"foreign").unwrap();
+    let preview = mcp.deploy(&profile, &install, &prefix, "purge", true).await;
+    assert_success(&preview);
+    let preview = preview.to_string();
+    assert!(preview.contains("base.txt") && preview.contains("patched.txt"));
+    assert!(!preview.contains("replaced.txt"));
+    assert_eq!(fs::read(mods.join("patched.txt")).unwrap(), b"first");
+    assert_success(
+        &mcp.deploy(&profile, &install, &prefix, "purge", false)
+            .await,
+    );
+    assert!(!mods.join("base.txt").is_symlink());
+    assert!(!mods.join("patched.txt").is_symlink());
+    assert_eq!(fs::read(mods.join("replaced.txt")).unwrap(), b"foreign");
+    assert_eq!(fs::read(generated).unwrap(), b"first");
+    assert_eq!(fs::read(install.join("runs")).unwrap(), b"xxx");
+}
+
+#[tokio::test]
 async fn normal_deploy_validates_then_projects_patchers_and_refreshes_stale_cache() {
     let Some(plugin) = modde_games::resolve_game_plugin("baldurs-gate3") else {
         return;

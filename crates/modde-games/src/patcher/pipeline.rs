@@ -52,7 +52,7 @@ pub async fn run_enabled_pipeline(
     let original_manifests = load_stage_manifests(pm.db(), profile_id, &enabled).await?;
     let owned = plan_output_reset(pm.db(), profile, &enabled, &game_mod_dir).await?;
     let backup = backup_generated_outputs(profile, &enabled)?;
-    for path in owned {
+    for (path, _) in owned {
         fs::remove_file(path)?;
     }
 
@@ -160,7 +160,7 @@ pub(super) async fn restore_patcher_pipeline(
     manifests: &HashMap<String, Vec<String>>,
     backup: &PatcherPipelineBackup,
 ) -> Result<()> {
-    for path in plan_output_reset(db, profile, &[], game_mod_dir).await? {
+    for (path, _) in plan_output_reset(db, profile, &[], game_mod_dir).await? {
         fs::remove_file(path)?;
     }
     for stage in stages {
@@ -209,7 +209,7 @@ pub async fn reset_managed_outputs(
     stages: &[PatcherStageRow],
     game_mod_dir: &Path,
 ) -> Result<()> {
-    for path in plan_output_reset(db, profile, stages, game_mod_dir).await? {
+    for (path, _) in plan_output_reset(db, profile, stages, game_mod_dir).await? {
         fs::remove_file(path)?;
     }
     let Some(id) = profile.id else {
@@ -221,12 +221,21 @@ pub async fn reset_managed_outputs(
     Ok(())
 }
 
+/// Return live links that still point to this profile's tracked patcher outputs.
+pub async fn owned_output_links(
+    db: &ModdeDb,
+    profile: &Profile,
+    game_mod_dir: &Path,
+) -> Result<Vec<(PathBuf, PathBuf)>> {
+    plan_output_reset(db, profile, &[], game_mod_dir).await
+}
+
 async fn plan_output_reset(
     db: &ModdeDb,
     profile: &Profile,
     enabled: &[PatcherStageRow],
     game_mod_dir: &Path,
-) -> Result<Vec<PathBuf>> {
+) -> Result<Vec<(PathBuf, PathBuf)>> {
     let Some(id) = profile.id else {
         return Ok(Vec::new());
     };
@@ -235,7 +244,7 @@ async fn plan_output_reset(
         let generated = stage_generated_dir(profile, &row.stage_name).join(&row.rel_path);
         let dest = output_path(game_mod_dir, &row.rel_path)?;
         if fs::read_link(&dest).is_ok_and(|link| link == generated) {
-            owned.push(dest);
+            owned.push((dest, generated));
         } else if enabled.iter().any(|stage| stage.name == row.stage_name) {
             check_output_destination(&dest, &generated)?;
         }

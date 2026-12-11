@@ -103,7 +103,7 @@ struct PatcherInput {
 #[tool_router(router = deploy_router, vis = "pub(crate)")]
 impl ModdeMcpServer {
     #[tool(
-        description = "Preview, deploy, hot-deploy, roll back, purge or verify profile files. Writes default to dry-run."
+        description = "Preview, deploy, hot-deploy, roll back, purge or verify profile files. Deploy and rollback run enabled local patchers. Writes default to dry-run."
     )]
     async fn deploy_manage(&self, Parameters(input): Parameters<DeployInput>) -> ToolResult {
         respond(deploy(&self.state, input).await)
@@ -217,7 +217,10 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
     let prefix = prefix.as_deref();
     let target = plugin.mod_root_at(&install, prefix)?;
     let profiles = state.data_dir.join("profiles");
-    let run_patchers = if write && matches!(input.action, Action::Deploy) {
+    let update_patchers = matches!(input.action, Action::Deploy)
+        || matches!(input.action, Action::Rollback)
+            && !matches!(&profile.source, ProfileSource::Wabbajack { .. });
+    let run_patchers = if write && update_patchers {
         let enabled =
             modde_games::patcher::validated_enabled_stages(&state.profiles, &profile, plugin)
                 .await?;
@@ -233,6 +236,20 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
         has_patcher_state
     } else {
         false
+    };
+    let refresh_patchers = async || -> Result<()> {
+        if run_patchers {
+            modde_games::patcher::run_enabled_pipeline(
+                &state.profiles,
+                &profile,
+                plugin,
+                &install,
+                prefix,
+            )
+            .await
+            .context("patcher pipeline failed")?;
+        }
+        Ok(())
     };
     if let ProfileSource::Wabbajack { manifest_hash } = &profile.source {
         let package_staging = state.data_dir.join("staging").join(&profile.name);
@@ -263,17 +280,7 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
                 .context("post-deployment hook failed after Wabbajack deploy")?;
             let steam_launch_options =
                 configure_launcher_for_deploy(state, &profile, &install, &deployed_staging).await?;
-            if run_patchers {
-                modde_games::patcher::run_enabled_pipeline(
-                    &state.profiles,
-                    &profile,
-                    plugin,
-                    &install,
-                    prefix,
-                )
-                .await
-                .context("patcher pipeline failed")?;
-            }
+            refresh_patchers().await?;
             steam_launch_options
         } else {
             None
@@ -321,6 +328,11 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
         normal.retain(|_, source| {
             source.starts_with(&staging) || source.starts_with(&legacy_staging)
         });
+        if !state.isolated {
+            normal.extend(
+                modde_games::patcher::owned_output_links(state.db(), &profile, &target).await?,
+            );
+        }
         if write {
             remove_owned_links(&normal)?;
             remove_owned_links(&selected_alternate)?;
@@ -348,6 +360,11 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
             })
             .collect();
         check_alternate_destinations(&restored, &live_alternate, &store)?;
+        if !state.isolated {
+            normal.extend(
+                modde_games::patcher::owned_output_links(state.db(), &profile, &target).await?,
+            );
+        }
         if write {
             std::fs::create_dir_all(&dir)?;
             let scratch = tempfile::tempdir_in(&dir)?;
@@ -370,6 +387,19 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
             plugin
                 .post_deploy_at(&install, prefix)
                 .context("post-deployment hook failed after restoring the previous generation")?;
+            if let Err(error) = refresh_patchers().await {
+                // A failed pipeline can reproject its backup from the newer generation.
+                let cleanup = async {
+                    let stale =
+                        modde_games::patcher::owned_output_links(state.db(), &profile, &target)
+                            .await?;
+                    remove_owned_links(&stale.into_iter().collect())
+                };
+                cleanup
+                    .await
+                    .with_context(|| format!("{error:#}; could not remove stale patcher links"))?;
+                return Err(error);
+            }
         }
         return Ok(
             json!({"dry_run": !write, "staging": staging, "backup": previous,
@@ -511,17 +541,7 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
             steam_launch_options =
                 configure_launcher_for_deploy(state, &profile, &install, &staging).await?;
         }
-        if run_patchers {
-            modde_games::patcher::run_enabled_pipeline(
-                &state.profiles,
-                &profile,
-                plugin,
-                &install,
-                prefix,
-            )
-            .await
-            .context("patcher pipeline failed")?;
-        }
+        refresh_patchers().await?;
     }
     Ok(
         json!({"dry_run": !write, "profile": profile.name, "target": target, "staging": staging,

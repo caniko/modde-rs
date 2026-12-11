@@ -9,9 +9,9 @@ mod tests;
 
 pub use fs_ops::{require_profile_id, stage_generated_dir};
 pub use pipeline::{
-    PatcherRun, StageOutcome, load_stage_manifests, reset_managed_outputs, run_enabled_pipeline,
-    run_stage, validate_stage_definition, validate_stage_runtime, validate_synthesis_game,
-    validated_enabled_stages,
+    PatcherRun, StageOutcome, load_stage_manifests, owned_output_links, reset_managed_outputs,
+    run_enabled_pipeline, run_stage, validate_stage_definition, validate_stage_runtime,
+    validate_synthesis_game, validated_enabled_stages,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
