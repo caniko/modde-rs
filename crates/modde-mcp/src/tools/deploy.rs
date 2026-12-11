@@ -221,10 +221,16 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
         let enabled =
             modde_games::patcher::validated_enabled_stages(&state.profiles, &profile, plugin)
                 .await?;
-        if !enabled.is_empty() {
+        let has_patcher_state = !enabled.is_empty()
+            || !state
+                .db()
+                .list_all_patcher_stage_outputs(profile.id.context("missing profile ID")?)
+                .await?
+                .is_empty();
+        if has_patcher_state {
             state.production_paths()?;
         }
-        !enabled.is_empty()
+        has_patcher_state
     } else {
         false
     };

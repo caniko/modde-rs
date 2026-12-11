@@ -46,6 +46,7 @@ pub async fn run_enabled_pipeline(
         .context("failed to resolve game mod root for patcher pipeline")?;
     let enabled = validated_enabled_stages(pm, profile, game_plugin).await?;
     if enabled.is_empty() {
+        reset_managed_outputs(pm.db(), profile, &enabled, &game_mod_dir).await?;
         return Ok(PatcherRun::default());
     }
     let original_manifests = load_stage_manifests(pm.db(), profile_id, &enabled).await?;

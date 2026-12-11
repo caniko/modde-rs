@@ -246,6 +246,28 @@ async fn normal_deploy_validates_then_projects_patchers_and_refreshes_stale_cach
     assert_eq!(fs::read(mods.join("final.txt")).unwrap(), b"base-v2");
     assert_eq!(fs::read(install.join("first-runs")).unwrap(), b"xx");
     assert_eq!(fs::read(install.join("second-runs")).unwrap(), b"xx");
+
+    for stage in ["first", "second"] {
+        db.set_patcher_stage_enabled(profile.id.unwrap(), stage, false)
+            .await
+            .unwrap();
+    }
+    assert_success(
+        &mcp.deploy(&profile, &install, &prefix, "deploy", true)
+            .await,
+    );
+    assert!(mods.join("final.txt").is_symlink());
+    assert_success(
+        &mcp.deploy(&profile, &install, &prefix, "deploy", false)
+            .await,
+    );
+    for output in ["final.txt", "intermediate.txt"] {
+        let path = mods.join(output);
+        assert!(!path.exists() && !path.is_symlink());
+    }
+    assert!(other_output.is_symlink());
+    assert_eq!(fs::read(install.join("first-runs")).unwrap(), b"xx");
+    assert_eq!(fs::read(install.join("second-runs")).unwrap(), b"xx");
 }
 
 #[tokio::test]

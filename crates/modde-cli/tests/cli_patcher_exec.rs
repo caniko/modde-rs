@@ -206,4 +206,29 @@ fn patcher_run_executes_stage_records_manifest_and_caches() {
             "successful run should persist last_cache_key"
         );
     });
+
+    let disable = fx
+        .cmd()
+        .args([
+            "patcher",
+            "disable",
+            STAGE,
+            "--profile",
+            PROFILE,
+            "--game",
+            GAME,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        disable.status.success(),
+        "{}",
+        String::from_utf8_lossy(&disable.stderr)
+    );
+    assert!(run_patcher(&fx, None).contains("Ran 0 patcher stage(s)"));
+    assert!(!deployed.exists() && !deployed.is_symlink());
+    assert_eq!(invocation_count(&count_file), 1);
+    std::fs::write(&deployed, b"foreign").unwrap();
+    run_patcher(&fx, None);
+    assert_eq!(std::fs::read(&deployed).unwrap(), b"foreign");
 }
