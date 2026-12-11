@@ -9,8 +9,9 @@
 //! selection) return [`InstallerError::RequiresUserInput`] so the UI can
 //! route to its wizard.
 
+use std::borrow::Cow;
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use super::fs::walk_files;
 use super::types::{InstallMethod, InstallPlan, InstallerError, InstallerResult, StagedFile};
@@ -27,13 +28,19 @@ pub fn execute(
     extracted_dir: &Path,
     store_mod_dir: &Path,
 ) -> InstallerResult<Vec<StagedFile>> {
-    let source_root = if let Some(ref strip) = plan.strip_prefix {
-        extracted_dir.join(strip)
+    let fomod = matches!(plan.method, InstallMethod::Fomod { .. });
+    let strip = plan
+        .strip_prefix
+        .as_deref()
+        .unwrap_or_else(|| Path::new(""));
+    let source_root = if fomod {
+        confined_fomod_path(extracted_dir, strip)?
     } else {
-        extracted_dir.to_path_buf()
+        extracted_dir.join(strip)
     };
-
-    fs::create_dir_all(store_mod_dir)?;
+    if !fomod {
+        fs::create_dir_all(store_mod_dir)?;
+    }
     let stage = |src: &Path, dest: &Path| stage_tree(src, dest, extracted_dir, store_mod_dir);
 
     let files = match &plan.method {
@@ -146,7 +153,7 @@ pub fn execute(
                 .map_err(|e| InstallerError::FomodError(format!("invalid config TOML: {e}")))?;
 
             // Read and parse the ModuleConfig.xml.
-            let xml_path = source_root.join(module_config);
+            let xml_path = confined_fomod_path(&source_root, module_config)?;
             let xml = fs::read_to_string(&xml_path).map_err(|e| {
                 InstallerError::FomodError(format!("cannot read {}: {e}", xml_path.display()))
             })?;
@@ -159,40 +166,50 @@ pub fn execute(
                 .map_err(|e| InstallerError::FomodError(format!("FOMOD apply error: {e}")))?;
             let fomod_plan = installer.resolve();
 
-            // Execute the FOMOD plan: copy selected files into the store.
-            let mut out = Vec::new();
+            // Validate the entire resolved plan before creating any staged files.
+            let mut copies = Vec::new();
             for op in &fomod_plan.operations {
-                let src_path = source_root.join(&op.source);
+                let source = fomod_separators(&op.source);
+                let dest = if op.destination.is_empty() {
+                    Cow::Borrowed(source.as_ref())
+                } else {
+                    fomod_separators(&op.destination)
+                };
+                let dest = Path::new(dest.as_ref());
+                let src_path = confined_fomod_path(&source_root, Path::new(source.as_ref()))?;
+                let dest_path = confined_fomod_path(store_mod_dir, dest)?;
                 if op.is_folder {
                     if src_path.is_dir() {
-                        let dest_base = if op.destination.is_empty() {
-                            store_mod_dir.join(&op.source)
-                        } else {
-                            store_mod_dir.join(&op.destination)
-                        };
-                        out.extend(stage(&src_path, &dest_base)?);
+                        for (src, rel) in walk_files(&src_path)? {
+                            let output = confined_fomod_path(store_mod_dir, &dest.join(rel))?;
+                            copies.push((src, output));
+                        }
                     }
                 } else if src_path.is_file() {
-                    let dest = if op.destination.is_empty() {
-                        store_mod_dir.join(&op.source)
-                    } else {
-                        store_mod_dir.join(&op.destination)
-                    };
-                    if let Some(parent) = dest.parent() {
-                        fs::create_dir_all(parent)?;
-                    }
-                    if fs::rename(&src_path, &dest).is_err() {
-                        fs::copy(&src_path, &dest)?;
-                        let _ = fs::remove_file(&src_path);
-                    }
-                    let size = fs::metadata(&dest).map_or(0, |m| m.len());
-                    out.push(StagedFile {
-                        rel_path: manifest_path(store_mod_dir, &dest),
-                        origin_rel_path: manifest_path(extracted_dir, &src_path),
-                        size,
-                        merge_group: None,
-                    });
+                    copies.push((src_path, dest_path));
                 }
+            }
+
+            fs::create_dir_all(store_mod_dir)?;
+            let mut out = Vec::with_capacity(copies.len());
+            for (src, dest) in copies {
+                if let Some(parent) = dest.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                // Replace a preexisting file instead of writing through a hard link.
+                match fs::remove_file(&dest) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+                // FOMODs can install the same archive member more than once.
+                let size = fs::copy(&src, &dest)?;
+                out.push(StagedFile {
+                    rel_path: manifest_path(store_mod_dir, &dest),
+                    origin_rel_path: manifest_path(extracted_dir, &src),
+                    size,
+                    merge_group: None,
+                });
             }
             keep_last_staged_file(out)
         }
@@ -245,6 +262,50 @@ pub fn execute(
 
     plan.staged_files = files.clone();
     Ok(files)
+}
+
+fn fomod_separators(path: &str) -> Cow<'_, str> {
+    if path.contains('\\') {
+        Cow::Owned(path.replace('\\', "/"))
+    } else {
+        Cow::Borrowed(path)
+    }
+}
+
+fn confined_fomod_path(root: &Path, relative: &Path) -> InstallerResult<PathBuf> {
+    let invalid =
+        || InstallerError::FomodError(format!("unsafe FOMOD path: {}", relative.display()));
+    let mut path = root.to_path_buf();
+    let mut exists = check_fomod_link(&path)?;
+    for component in relative.components() {
+        match component {
+            Component::CurDir => continue,
+            Component::Normal(name) => {
+                let text = name.to_string_lossy();
+                // Reject drive-relative paths, NTFS streams and disguised dot components.
+                if text.contains([':', '\0']) || text.trim_end_matches(['.', ' ']).is_empty() {
+                    return Err(invalid());
+                }
+                path.push(name);
+            }
+            _ => return Err(invalid()),
+        }
+        if exists {
+            exists = check_fomod_link(&path)?;
+        }
+    }
+    Ok(path)
+}
+
+fn check_fomod_link(path: &Path) -> InstallerResult<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(InstallerError::FomodError(
+            format!("FOMOD path contains a symlink: {}", path.display()),
+        )),
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 // Overlays may write the same destination more than once. Only the last
@@ -328,7 +389,6 @@ fn read_attr_from_str(content: &str, attr: &str) -> Option<String> {
 mod tests {
     use super::*;
     use std::io::Write as _;
-    use std::path::PathBuf;
 
     fn touch(p: &Path, body: &[u8]) {
         if let Some(parent) = p.parent() {
@@ -336,6 +396,33 @@ mod tests {
         }
         let mut f = fs::File::create(p).unwrap();
         f.write_all(body).unwrap();
+    }
+
+    #[test]
+    fn fomod_path_requires_relative_components() {
+        let root = tempfile::tempdir().unwrap();
+        for path in [Path::new(".."), root.path(), Path::new("C:drive-relative")] {
+            let error = confined_fomod_path(root.path(), path).unwrap_err();
+            assert!(matches!(error, InstallerError::FomodError(_)));
+        }
+        let path = fomod_separators(r"textures\wood.dds");
+        assert_eq!(
+            confined_fomod_path(root.path(), Path::new(path.as_ref())).unwrap(),
+            root.path().join("textures/wood.dds")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fomod_path_rejects_symlink_components() {
+        let root = tempfile::tempdir().unwrap();
+        let link = root.path().join("linked");
+        std::os::unix::fs::symlink(root.path().join("absent"), &link).unwrap();
+        for path in [&link, &link.join("file.dds")] {
+            let relative = path.strip_prefix(root.path()).unwrap();
+            let error = confined_fomod_path(root.path(), relative).unwrap_err();
+            assert!(matches!(error, InstallerError::FomodError(_)));
+        }
     }
 
     #[test]

@@ -196,6 +196,32 @@ fn fomod_with_a_config_stages_only_the_selected_files() {
     assert!(err.to_string().contains("invalid config TOML"), "{err}");
 }
 
+#[cfg(unix)]
+#[test]
+fn fomod_checks_all_destination_components_before_staging() {
+    use modde_core::installer::InstallerError;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let extracted = tmp.path().join("extracted");
+    let store = tmp.path().join("store");
+    touch(
+        &extracted.join("fomod/ModuleConfig.xml"),
+        MODULE_CONFIG.as_bytes(),
+    );
+    touch(&extracted.join("core/base.esp"), b"base plugin");
+    touch(&extracted.join("shared/a.ini"), b"default config");
+    std::fs::create_dir(&store).unwrap();
+    std::os::unix::fs::symlink(tmp.path().join("unused"), store.join("shared")).unwrap();
+    let config = fomod_oxide::ModuleConfig::parse(MODULE_CONFIG).unwrap();
+    let decl = fomod_oxide::DeclarativeConfig::from_defaults(MODULE_CONFIG, "Fixture Mod", &config);
+    let mut plan = fomod_plan_with_config(&toml::to_string(&decl).unwrap());
+
+    let error = modde_core::installer::execute(&mut plan, &extracted, &store).unwrap_err();
+    assert!(matches!(error, InstallerError::FomodError(_)));
+    assert!(!store.join("base.esp").exists());
+    assert!(extracted.join("core/base.esp").is_file());
+}
+
 fn fomod_plan_with_config(config: &str) -> InstallPlan {
     plan(InstallMethod::Fomod {
         module_config: PathBuf::from("fomod/ModuleConfig.xml"),

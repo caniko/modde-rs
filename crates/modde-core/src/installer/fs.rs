@@ -95,9 +95,17 @@ fn walk_files_into(
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path.is_dir() {
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("symlink in installer source tree: {}", path.display()),
+            )
+            .into());
+        }
+        if kind.is_dir() {
             walk_files_into(base, &path, out)?;
-        } else if path.is_file()
+        } else if kind.is_file()
             && let Ok(rel) = path.strip_prefix(base)
         {
             out.push((path.clone(), rel.to_path_buf()));
