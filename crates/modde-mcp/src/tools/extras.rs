@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
@@ -358,15 +358,14 @@ async fn saves(state: &State, input: SavesInput) -> Result<Value> {
         SavesAction::Diff => {
             let left = required(input.revision, "revision")?;
             let right = required(input.other_revision, "other_revision")?;
-            let before = SaveManager::snapshot_file_list(scope, &left)?
-                .into_iter()
-                .collect::<BTreeSet<_>>();
-            let after = SaveManager::snapshot_file_list(scope, &right)?
-                .into_iter()
-                .collect::<BTreeSet<_>>();
-            Ok(
-                json!({"before": left, "after": right, "added": after.difference(&before).collect::<Vec<_>>(), "removed": before.difference(&after).collect::<Vec<_>>()}),
-            )
+            let diff = SaveManager::snapshot_diff(scope, &left, &right)?;
+            Ok(json!({
+                "before": left,
+                "after": right,
+                "added": diff.added,
+                "removed": diff.removed,
+                "modified": diff.modified,
+            }))
         }
         SavesAction::Restore => {
             let revision =

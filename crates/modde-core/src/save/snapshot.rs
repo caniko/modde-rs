@@ -2,6 +2,14 @@ use smallvec::SmallVec;
 
 use super::{FingerprintCheck, SaveFingerprint};
 
+/// Save file paths changed between two snapshots, sorted within each category.
+#[derive(Default)]
+pub struct SaveSnapshotDiff {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub modified: Vec<String>,
+}
+
 pub struct SaveSnapshot {
     /// Full commit hash.
     pub id: String,
