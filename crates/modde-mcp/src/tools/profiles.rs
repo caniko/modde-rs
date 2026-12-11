@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, ensure};
 use modde_core::lockfile::{self, ExportOptions, ModdeLock};
 use modde_core::profile::{ForkOptions, LoadOrderLock, LockReason, Profile, validate_profile_name};
-use modde_core::{EnabledMod, PatcherStageRow, PluginEntry};
+use modde_core::{EnabledMod, PluginEntry};
 use rmcp::{handler::server::wrapper::Parameters, tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -71,7 +71,7 @@ impl ModdeMcpServer {
     }
 
     #[tool(
-        description = "Export, verify, or import a portable modde lockfile. Import restores metadata, not missing artifacts."
+        description = "Export, verify, or import a portable modde lockfile. Import restores profile metadata, not missing artifacts or executable patcher definitions."
     )]
     async fn lockfile_manage(&self, Parameters(input): Parameters<LockInput>) -> ToolResult {
         respond(lockfile(&self.state, input).await)
@@ -126,8 +126,16 @@ async fn profile(state: &State, input: ProfileInput) -> Result<Value> {
                 )
                 .await?;
                 context.require_save_management()?;
-                if let modde_core::ActivateResult::AdoptionRequired { save_count } =
-                    context.activate_profile(pm, &profile.name, None).await?
+                let fingerprint = if context.saves.directory.is_some() {
+                    pm.active(&context.saves.scope)
+                        .await?
+                        .map(|current| modde_games::save_fingerprint(&current.profile))
+                } else {
+                    None
+                };
+                if let modde_core::ActivateResult::AdoptionRequired { save_count } = context
+                    .activate_profile(pm, &profile.name, fingerprint.as_ref())
+                    .await?
                 {
                     return Ok(
                         json!({"selected": false, "adoption_required": true, "save_count": save_count}),
@@ -356,21 +364,15 @@ async fn lockfile(state: &State, input: LockInput) -> Result<Value> {
             })
             .collect::<Vec<_>>();
         state.db().set_plugin_order(id, &plugins).await?;
-        for stage in &lock.payload.patchers {
-            state
-                .db()
-                .save_patcher_stage(&PatcherStageRow::new(
-                    id,
-                    stage.name.clone(),
-                    stage.enabled,
-                    stage.sort_index,
-                    stage.settings.clone(),
-                    stage.output_mod.clone(),
-                )?)
-                .await?;
-        }
     }
+    // Embedded signatures establish integrity, not trust in executable definitions.
+    let omitted_patchers: Vec<_> = lock
+        .payload
+        .patchers
+        .iter()
+        .map(|stage| &stage.name)
+        .collect();
     Ok(
-        json!({"dry_run": input.dry_run, "profile": profile, "id": id, "reproducible": lock.payload.reproducible, "incomplete_reasons": lock.payload.incomplete_reasons}),
+        json!({"dry_run": input.dry_run, "profile": profile, "id": id, "reproducible": lock.payload.reproducible, "incomplete_reasons": lock.payload.incomplete_reasons, "omitted_patchers": omitted_patchers}),
     )
 }

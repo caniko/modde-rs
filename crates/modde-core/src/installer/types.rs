@@ -156,11 +156,8 @@ impl InstallMethod {
 pub struct InstallPlan {
     pub method: InstallMethod,
 
-    /// If `Some`, the analyzer detected a wrapper directory (e.g.
-    /// `ModName-1.0/...`) and everything in [`method`](Self::method) and
-    /// [`staged_files`](Self::staged_files) is relative to
-    /// `extracted_dir.join(strip_prefix)` rather than `extracted_dir`.
-    /// Executes by recursing into that subdir.
+    /// Archive wrapper directory (e.g. `ModName-1.0/`). Method paths are
+    /// relative to this directory; staged file origins still include it.
     #[serde(default)]
     pub strip_prefix: Option<PathBuf>,
 

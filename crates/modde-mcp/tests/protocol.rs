@@ -190,6 +190,69 @@ async fn initialize_lists_all_tools_and_profiles_persist() {
     server.await.unwrap();
 }
 
+#[tokio::test]
+async fn lockfile_import_omits_signed_patcher_definitions() {
+    use modde_core::lockfile::{self, ModdeLock};
+    use modde_core::patcher::{CommandSettings, PatcherStageKind, PatcherStageSettings};
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("profile.lock.json");
+    let (client, server) = session(AppSettings::default(), root.path()).await;
+    let game_id = "cyberpunk2077";
+    call(
+        &client,
+        "profile_manage",
+        json!({"action": "create", "game_id": game_id, "profile": "source", "dry_run": false}),
+    )
+    .await;
+    let exported = call(
+        &client,
+        "lockfile_manage",
+        json!({"action": "export", "game_id": game_id, "profile": "source"}),
+    )
+    .await;
+    let mut lock: ModdeLock = serde_json::from_value(exported["lock"].clone()).unwrap();
+    lock.payload.patchers.push(lockfile::PatcherStageLock {
+        name: "local-tool".into(),
+        stage_kind: PatcherStageKind::Command,
+        enabled: true,
+        sort_index: 0,
+        settings: PatcherStageSettings::Command(CommandSettings {
+            executable: root.path().join("not-installed"),
+            args: Vec::new(),
+            environment: Default::default(),
+            working_dir: None,
+        }),
+        output_mod: "generated-output".into(),
+        outputs: Vec::new(),
+    });
+    let (secret, _) = lockfile::generate_keypair().unwrap();
+    let key = lockfile::signing_key_from_secret_file(&lockfile::to_pretty_json(&secret).unwrap())
+        .unwrap();
+    lockfile::sign_lock(&mut lock, &key).unwrap();
+    std::fs::write(&path, lockfile::to_pretty_json(&lock).unwrap()).unwrap();
+
+    for dry_run in [true, false] {
+        let imported = call(
+            &client,
+            "lockfile_manage",
+            json!({"action": "import", "path": path, "profile": "imported", "dry_run": dry_run}),
+        )
+        .await;
+        assert_eq!(imported["omitted_patchers"], json!(["local-tool"]));
+        assert_eq!(imported["id"].is_null(), dry_run);
+    }
+    let patchers = call(
+        &client,
+        "patcher_manage",
+        json!({"action": "list", "game_id": game_id, "profile": "imported"}),
+    )
+    .await;
+    assert_eq!(patchers["stages"], json!([]));
+    client.cancel().await.unwrap();
+    server.await.unwrap();
+}
+
 fn archive(path: &Path, entries: &[(&str, &[u8])]) {
     let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
     for (name, data) in entries {
@@ -198,6 +261,114 @@ fn archive(path: &Path, entries: &[(&str, &[u8])]) {
         zip.write_all(data).unwrap();
     }
     zip.finish().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn select_snapshots_the_outgoing_profiles_mod_fingerprint() {
+    use std::process::Stdio;
+
+    use modde_core::library::{LaunchSettings, LibraryPreferences, atomic_json};
+
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config");
+    let data = root.path().join("data");
+    let game = root.path().join("game");
+    let saves = root.path().join("saves");
+    let game_id = "cyberpunk2077";
+    for path in [&game, &saves] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let mut settings = AppSettings::default();
+    settings.set_game_path(&GameId::from(game_id), game.clone());
+    settings.save_to(&config.join("modde/settings.toml"));
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_modde-mcp"))
+        .env("HOME", root.path())
+        .env("XDG_CONFIG_HOME", &config)
+        .env("XDG_DATA_HOME", &data)
+        .env("XDG_CACHE_HOME", root.path().join("cache"))
+        .env("MODDE_DATABASE_BACKEND", "sqlite")
+        .env_remove("MODDE_DATABASE_URL")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let client =
+        ().serve((child.stdout.take().unwrap(), child.stdin.take().unwrap()))
+            .await
+            .unwrap();
+    let games = call(&client, "library_manage", json!({"action":"list"})).await;
+    let installation = games["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["install_path"] == json!(game))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let mut preferences = LibraryPreferences::default();
+    preferences.launches.insert(
+        installation.to_owned(),
+        LaunchSettings {
+            save_directory: Some(saves.clone()),
+            ..Default::default()
+        },
+    );
+    atomic_json(&data.join("modde/library.json"), &preferences).unwrap();
+    for (action, profile) in [
+        ("create", "outgoing"),
+        ("create", "incoming"),
+        ("select", "outgoing"),
+    ] {
+        call(
+            &client,
+            "profile_manage",
+            json!({"action":action, "game_id":game_id, "profile":profile, "dry_run":false}),
+        )
+        .await;
+    }
+    let path = root.path().join("script.zip");
+    archive(&path, &[("r6/scripts/test.reds", b"module Fixture")]);
+    let installed = call(
+        &client,
+        "mod_install",
+        json!({"source":"local", "path":path, "game_id":game_id, "profile":"outgoing", "dry_run":false}),
+    )
+    .await;
+    let mod_id = &installed["mod"]["mod_id"];
+    std::fs::write(saves.join("slot.sav"), b"outgoing save bytes").unwrap();
+    call(
+        &client,
+        "profile_manage",
+        json!({"action":"select", "game_id":game_id, "profile":"incoming", "dry_run":false}),
+    )
+    .await;
+    let snapshots = call(
+        &client,
+        "saves_manage",
+        json!({"action":"list", "game_id":game_id, "profile":"outgoing"}),
+    )
+    .await;
+    let snapshot = &snapshots["snapshots"][0];
+    call(
+        &client,
+        "mod_manage",
+        json!({"action":"disable", "game_id":game_id, "profile":"outgoing", "mod_id":mod_id, "dry_run":false}),
+    )
+    .await;
+    let preview = call(
+        &client,
+        "saves_manage",
+        json!({"action":"restore", "game_id":game_id, "profile":"outgoing", "revision":snapshot["revision"]}),
+    )
+    .await;
+    assert_eq!(
+        preview["compatibility"],
+        json!({"compatible":false, "removed":[mod_id], "added":[]})
+    );
+    client.cancel().await.unwrap();
+    child.kill().await.unwrap();
 }
 
 #[tokio::test]

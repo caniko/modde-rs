@@ -183,6 +183,11 @@ fn fomod_with_a_config_stages_only_the_selected_files() {
             .iter()
             .any(|f| f.origin_rel_path == "core/base.esp")
     );
+    assert!(
+        plan.staged_files
+            .iter()
+            .any(|f| { f.rel_path == "shared/a.ini" && f.origin_rel_path == "shared/a.ini" })
+    );
 
     let mut broken = fomod_plan_with_config("not = [toml");
     let err =
@@ -204,6 +209,7 @@ fn bain_stages_selected_options_and_rejects_missing_ones() {
     let extracted = tmp.path().join("extracted");
     touch(&extracted.join("00 Core/core.esp"), b"core");
     touch(&extracted.join("10 Option/option.esp"), b"option");
+    touch(&extracted.join("10 Option/core.esp"), b"override");
     touch(&extracted.join("20 Unused/unused.esp"), b"unused");
 
     let store = tmp.path().join("store/bain_mod");
@@ -214,6 +220,10 @@ fn bain_stages_selected_options_and_rejects_missing_ones() {
     assert_eq!(files.len(), 2);
     assert!(store.join("core.esp").exists() && store.join("option.esp").exists());
     assert!(!store.join("unused.esp").exists());
+    assert_eq!(std::fs::read(store.join("core.esp")).unwrap(), b"override");
+    assert!(files.iter().any(|f| {
+        f.rel_path == "core.esp" && f.origin_rel_path == "10 Option/core.esp" && f.size == 8
+    }));
 
     let mut missing = plan(InstallMethod::Bain {
         selected_subdirs: vec!["99 Missing".into()],
@@ -241,6 +251,9 @@ fn redmod_and_user_config_overlays_stage_into_their_layouts() {
             .exists()
     );
     assert!(redmod_store.join("mods/CoolMod/info.json").exists());
+    assert!(redmod.staged_files.iter().any(|f| {
+        f.rel_path == "mods/CoolMod/archives/a.archive" && f.origin_rel_path == "archives/a.archive"
+    }));
 
     let config_src = tmp.path().join("config");
     touch(&config_src.join("Engine.ini"), b"[Core]");

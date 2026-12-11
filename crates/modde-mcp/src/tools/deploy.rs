@@ -3,10 +3,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use modde_core::installer::InstallMethod;
+use modde_core::library::LibraryPreferences;
 use modde_core::{
-    Profile, ProfileSource, diagnostics, hot_deploy, resolver, stock::StockGameManager,
+    GameId, Profile, ProfileSource, diagnostics, hot_deploy, resolver, stock::StockGameManager,
     vfs::SymlinkFarm,
 };
+use modde_games::library::{self, LibraryGame, Store};
 use rmcp::{handler::server::wrapper::Parameters, tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -150,6 +152,55 @@ pub(super) fn check_mod_ids(profile: &Profile) -> Result<()> {
     Ok(())
 }
 
+async fn deploy_installation(
+    state: &State,
+    game_id: &GameId,
+    game_dir: Option<PathBuf>,
+    prefix: Option<PathBuf>,
+) -> Result<(PathBuf, Option<PathBuf>)> {
+    if prefix.is_some() {
+        return Ok((state.game_dir(game_id, game_dir).await?, prefix));
+    }
+
+    let settings = state.settings().await;
+    if game_dir.is_none() && !state.isolated {
+        let context = library::context::for_game(&settings, game_id.as_str(), state.db()).await?;
+        let install = state.game_dir(game_id, context.game.install_path).await?;
+        return Ok((install, context.prefix));
+    }
+
+    let install = state.game_dir(game_id, game_dir).await?;
+    let game = if state.isolated {
+        // Explicit-database servers see only their own configured installations.
+        settings
+            .game_path(game_id)
+            .filter(|path| modde_core::library::normalized_path(path) == install)
+            .map(|path| {
+                LibraryGame::new(
+                    Store::Local,
+                    game_id.to_string(),
+                    game_id.to_string(),
+                    Some(path.clone()),
+                )
+            })
+    } else {
+        library::catalogue(&settings)?
+            .games
+            .into_iter()
+            .find(|game| {
+                game.game_id.as_deref() == Some(game_id.as_str())
+                    && game.install_path.as_deref() == Some(install.as_path())
+            })
+    };
+    let prefix = if let Some(game) = game {
+        let preferences = LibraryPreferences::load_at(&state.data_dir.join("library.json"))?;
+        library::context::installation_prefix(&game, &preferences.launch_for(&game.id))?
+    } else {
+        None
+    };
+    Ok((install, prefix))
+}
+
 async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
     let write = !input.dry_run && !matches!(input.action, Action::Verify | Action::Preview);
     let _guard = state.mutation(write).await?;
@@ -158,8 +209,9 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
     check_mod_ids(&profile)?;
     let plugin =
         modde_games::resolve_game_plugin(profile.game_id.as_str()).context("unsupported game")?;
-    let install = state.game_dir(&profile.game_id, input.game_dir).await?;
-    let prefix = input.prefix.as_deref();
+    let (install, prefix) =
+        deploy_installation(state, &profile.game_id, input.game_dir, input.prefix).await?;
+    let prefix = prefix.as_deref();
     let target = plugin.mod_root_at(&install, prefix)?;
     let dir = state.data_dir.join("profiles").join(&profile.name);
     let staging = dir.join("staging");
@@ -305,6 +357,10 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
         ensure!(
             plugin.hot_deploy_capability().is_supported(),
             "game does not support hot deploy"
+        );
+        ensure!(
+            prefix.is_none() || target == plugin.mod_root(&install)?,
+            "hot deploy cannot target a custom Wine prefix; use a normal deploy"
         );
         let classifier = modde_games::resolve_collision_classifier(profile.game_id.as_str())
             .context("game has no collision classifier")?;
@@ -707,8 +763,9 @@ async fn patcher(state: &State, input: PatcherInput) -> Result<Value> {
     state.production_paths()?;
     let plugin =
         modde_games::resolve_game_plugin(profile.game_id.as_str()).context("unsupported game")?;
-    let install = state.game_dir(&profile.game_id, input.game_dir).await?;
-    let prefix = input.prefix.as_deref();
+    let (install, prefix) =
+        deploy_installation(state, &profile.game_id, input.game_dir, input.prefix).await?;
+    let prefix = prefix.as_deref();
     if matches!(input.action, PatcherAction::Run) {
         let report = modde_games::patcher::run_enabled_pipeline(
             &state.profiles,
@@ -739,6 +796,92 @@ async fn patcher(state: &State, input: PatcherInput) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn preview_uses_only_the_target_installations_prefix() {
+        if modde_games::resolve_game_plugin("baldurs-gate3").is_none() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let registered = root.join("registered");
+        let other = root.join("other");
+        let configured_prefix = root.join("configured-prefix");
+        let explicit_prefix = root.join("explicit-prefix");
+        for path in [&registered, &other, &configured_prefix, &explicit_prefix] {
+            std::fs::create_dir(path).unwrap();
+        }
+        let game_id = GameId::from("baldurs-gate3");
+        let mut settings = modde_core::settings::AppSettings::default();
+        settings.set_game_path(&game_id, registered.clone());
+        let installation_id =
+            modde_core::library::installation_id("local:baldurs-gate3", &registered);
+        LibraryPreferences::update_at(&root.join("library.json"), |prefs| {
+            prefs.launches.insert(
+                installation_id,
+                modde_core::library::LaunchSettings {
+                    prefix: Some(configured_prefix.clone()),
+                    ..Default::default()
+                },
+            );
+        })
+        .unwrap();
+        let server = ModdeMcpServer::with_settings(settings, root.join("db.sqlite"))
+            .await
+            .unwrap();
+        let state = &server.state;
+        let profile =
+            super::super::profiles::new_profile(state, "fixture".into(), game_id.clone()).unwrap();
+        state.profiles.create(&profile).await.unwrap();
+
+        let wine_mods =
+            Path::new("drive_c/users/steamuser/AppData/Local/Larian Studios/Baldur's Gate 3/Mods");
+        for (game_dir, prefix, expected) in [
+            (None, None, configured_prefix.join(wine_mods)),
+            (Some(registered), None, configured_prefix.join(wine_mods)),
+            (
+                None,
+                Some(explicit_prefix.clone()),
+                explicit_prefix.join(wine_mods),
+            ),
+            (
+                Some(other.clone()),
+                None,
+                other.join("Larian Studios/Baldur's Gate 3/Mods"),
+            ),
+        ] {
+            let result = deploy(
+                state,
+                DeployInput {
+                    action: Action::Preview,
+                    game_id: Some(game_id.to_string()),
+                    profile: Some(profile.name.clone()),
+                    game_dir,
+                    prefix,
+                    dry_run: true,
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(result["target"], json!(expected));
+        }
+
+        std::fs::create_dir_all(root.join("profiles/fixture/staging")).unwrap();
+        let error = deploy(
+            state,
+            DeployInput {
+                action: Action::HotDeploy,
+                game_id: Some(game_id.to_string()),
+                profile: Some(profile.name),
+                game_dir: None,
+                prefix: None,
+                dry_run: true,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("use a normal deploy"));
+    }
 
     #[tokio::test]
     async fn alternate_target_refuses_foreign_file_and_replaces_store_link() {

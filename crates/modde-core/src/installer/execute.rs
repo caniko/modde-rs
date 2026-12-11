@@ -10,7 +10,7 @@
 //! route to its wizard.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::fs::walk_files;
 use super::types::{InstallMethod, InstallPlan, InstallerError, InstallerResult, StagedFile};
@@ -34,21 +34,17 @@ pub fn execute(
     };
 
     fs::create_dir_all(store_mod_dir)?;
+    let stage = |src: &Path, dest: &Path| stage_tree(src, dest, extracted_dir, store_mod_dir);
 
     let files = match &plan.method {
-        InstallMethod::BareExtract => stage_tree(&source_root, store_mod_dir, None)?,
+        InstallMethod::BareExtract => stage(&source_root, store_mod_dir)?,
 
         InstallMethod::StripContentRoot { root } => {
             let content_root = source_root.join(root);
             if !content_root.is_dir() {
                 return Err(InstallerError::MissingFile(root.clone()));
             }
-            stage_tree_into(
-                &content_root,
-                store_mod_dir,
-                store_mod_dir,
-                Some(PathBuf::from(root)),
-            )?
+            stage(&content_root, store_mod_dir)?
         }
 
         InstallMethod::DirectoryMod { directory_name } => {
@@ -57,7 +53,7 @@ pub fn execute(
                 .unwrap_or_else(|| store_dir_name(store_mod_dir));
             let nested = store_mod_dir.join(&dir_name);
             fs::create_dir_all(&nested)?;
-            stage_tree_into(&source_root, &nested, store_mod_dir, None)?
+            stage(&source_root, &nested)?
         }
 
         InstallMethod::DirectoryModFromXml {
@@ -76,7 +72,7 @@ pub fn execute(
                 .unwrap_or_else(|| store_dir_name(store_mod_dir));
             let nested = store_mod_dir.join(&dir_name);
             fs::create_dir_all(&nested)?;
-            stage_tree_into(&source_root, &nested, store_mod_dir, None)?
+            stage(&source_root, &nested)?
         }
 
         InstallMethod::MultiRootOverlay { roots } => {
@@ -84,12 +80,7 @@ pub fn execute(
             for root in roots {
                 let root_src = source_root.join(root);
                 if root_src.exists() {
-                    out.extend(stage_tree_into(
-                        &root_src,
-                        &store_mod_dir.join(root),
-                        store_mod_dir,
-                        Some(PathBuf::from(root)),
-                    )?);
+                    out.extend(stage(&root_src, &store_mod_dir.join(root))?);
                 }
             }
             out
@@ -110,8 +101,8 @@ pub fn execute(
                 }
                 let size = fs::metadata(&dest).map_or(0, |m| m.len());
                 out.push(StagedFile {
-                    rel_path: dest_rel(store_mod_dir, &dest),
-                    origin_rel_path: entry.file_name().to_string_lossy().to_string(),
+                    rel_path: manifest_path(store_mod_dir, &dest),
+                    origin_rel_path: manifest_path(extracted_dir, &path),
                     size,
                     merge_group: None,
                 });
@@ -130,11 +121,7 @@ pub fn execute(
                 .unwrap_or("redmod");
             let nested = store_mod_dir.join("mods").join(mod_name);
             fs::create_dir_all(&nested)?;
-            stage_tree(
-                &source_root,
-                &nested,
-                Some(PathBuf::from("mods").join(mod_name)),
-            )?
+            stage(&source_root, &nested)?
         }
 
         InstallMethod::DllOverlay { .. } => {
@@ -142,11 +129,7 @@ pub fn execute(
             // destination using the game plugin's `executable_dir`.
             let overlay_dir = store_mod_dir.join("__dll_overlay__");
             fs::create_dir_all(&overlay_dir)?;
-            stage_tree(
-                &source_root,
-                &overlay_dir,
-                Some(PathBuf::from("__dll_overlay__")),
-            )?
+            stage(&source_root, &overlay_dir)?
         }
 
         InstallMethod::Fomod {
@@ -187,7 +170,7 @@ pub fn execute(
                         } else {
                             store_mod_dir.join(&op.destination)
                         };
-                        out.extend(stage_tree(&src_path, &dest_base, None)?);
+                        out.extend(stage(&src_path, &dest_base)?);
                     }
                 } else if src_path.is_file() {
                     let dest = if op.destination.is_empty() {
@@ -204,14 +187,14 @@ pub fn execute(
                     }
                     let size = fs::metadata(&dest).map_or(0, |m| m.len());
                     out.push(StagedFile {
-                        rel_path: dest_rel(store_mod_dir, &dest),
-                        origin_rel_path: op.source.clone(),
+                        rel_path: manifest_path(store_mod_dir, &dest),
+                        origin_rel_path: manifest_path(extracted_dir, &src_path),
                         size,
                         merge_group: None,
                     });
                 }
             }
-            out
+            keep_last_staged_file(out)
         }
 
         InstallMethod::Bain { selected_subdirs } => {
@@ -224,10 +207,9 @@ pub fn execute(
                 if !sub_src.exists() {
                     return Err(InstallerError::MissingFile(subdir.clone()));
                 }
-                let sub_dest = store_mod_dir;
-                out.extend(stage_tree(&sub_src, sub_dest, Some(PathBuf::from(subdir)))?);
+                out.extend(stage(&sub_src, store_mod_dir)?);
             }
-            out
+            keep_last_staged_file(out)
         }
 
         InstallMethod::ScriptMerge { merge_group, base } => {
@@ -251,7 +233,7 @@ pub fn execute(
             // Stage like `BareExtract`: the alternate routing only
             // matters at deploy time, where the deploy command reads
             // back the install method and resolves the target id.
-            stage_tree(&source_root, store_mod_dir, None)?
+            stage(&source_root, store_mod_dir)?
         }
 
         InstallMethod::Unknown { reason } => {
@@ -265,23 +247,21 @@ pub fn execute(
     Ok(files)
 }
 
-/// Copy every file under `src` into `dest`, preserving subdirs. Returns
-/// the staged manifest with origin paths relative to `src` (optionally
-/// prefixed by `origin_prefix` so callers can reconstruct the archive
-/// path when the plan nests the source into a subdir).
+// Overlays may write the same destination more than once. Only the last
+// write is present in the store and can be recorded in the manifest.
+fn keep_last_staged_file(mut files: Vec<StagedFile>) -> Vec<StagedFile> {
+    files.reverse();
+    files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    files.dedup_by(|a, b| a.rel_path == b.rel_path);
+    files
+}
+
+/// Stage a tree, recording archive-relative origins and store-relative outputs.
 fn stage_tree(
     src: &Path,
     dest: &Path,
-    origin_prefix: Option<PathBuf>,
-) -> InstallerResult<Vec<StagedFile>> {
-    stage_tree_into(src, dest, dest, origin_prefix)
-}
-
-fn stage_tree_into(
-    src: &Path,
-    dest: &Path,
-    manifest_root: &Path,
-    origin_prefix: Option<PathBuf>,
+    archive_root: &Path,
+    store_root: &Path,
 ) -> InstallerResult<Vec<StagedFile>> {
     let mut out = Vec::new();
     let files = walk_files(src)?;
@@ -297,12 +277,9 @@ fn stage_tree_into(
             let _ = fs::remove_file(&abs);
         }
         let size = fs::metadata(&dest_path).map_or(0, |m| m.len());
-        let origin_rel_path = match &origin_prefix {
-            Some(p) => p.join(&rel).to_string_lossy().to_string(),
-            None => rel.to_string_lossy().to_string(),
-        };
+        let origin_rel_path = manifest_path(archive_root, &abs);
         out.push(StagedFile {
-            rel_path: dest_rel(manifest_root, &dest_path),
+            rel_path: manifest_path(store_root, &dest_path),
             origin_rel_path,
             size,
             merge_group: None,
@@ -311,11 +288,12 @@ fn stage_tree_into(
     Ok(out)
 }
 
-fn dest_rel(dest_root: &Path, dest_path: &Path) -> String {
-    dest_path.strip_prefix(dest_root).map_or_else(
-        |_| dest_path.to_string_lossy().to_string(),
-        |p| p.to_string_lossy().to_string(),
-    )
+fn manifest_path(root: &Path, path: &Path) -> String {
+    let relative = path.strip_prefix(root).unwrap_or(path).to_string_lossy();
+    #[cfg(windows)]
+    return relative.replace('\\', "/");
+    #[cfg(not(windows))]
+    relative.into_owned()
 }
 
 fn store_dir_name(store_mod_dir: &Path) -> String {
@@ -350,6 +328,7 @@ fn read_attr_from_str(content: &str, attr: &str) -> Option<String> {
 mod tests {
     use super::*;
     use std::io::Write as _;
+    use std::path::PathBuf;
 
     fn touch(p: &Path, body: &[u8]) {
         if let Some(parent) = p.parent() {
@@ -397,6 +376,7 @@ mod tests {
         assert_eq!(files.len(), 1);
         assert!(store.join("Data/foo.esp").exists());
         assert_eq!(files[0].rel_path, "Data/foo.esp");
+        assert_eq!(files[0].origin_rel_path, "ModName-1.0/Data/foo.esp");
     }
 
     #[test]

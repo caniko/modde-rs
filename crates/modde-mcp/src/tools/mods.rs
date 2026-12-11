@@ -3,8 +3,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use fomod_oxide::{DeclarativeConfig, ModuleConfig};
 use modde_core::installer::{self, InstallMethod, InstallProbe, InstallStatus};
+use modde_core::library::SaveContext;
 use modde_core::profile::{ReorderDirection, try_reorder};
-use modde_core::{EnabledMod, GameId, NexusFileId, NexusModId, Profile};
+use modde_core::{EnabledMod, GameId, ModId, NexusFileId, NexusModId, Profile};
+use modde_games::{ModSafety, SaveDependencyAnalyzer, SaveRemovalGateReport};
 use modde_sources::nexus::{
     api::{NexusApi, NexusModFile},
     cdn,
@@ -89,6 +91,9 @@ struct ManageInput {
     /// Zero-based load priority, used by `set_priority` and `reorder`.
     priority: Option<usize>,
     name: Option<String>,
+    /// Accept permanent save contamination when uninstall reports blockers.
+    #[serde(default)]
+    force_contaminate: bool,
     #[serde(default = "dry_run_default")]
     dry_run: bool,
 }
@@ -141,7 +146,7 @@ impl ModdeMcpServer {
     }
 
     #[tool(
-        description = "Inspect, enable, disable, reorder, rename or uninstall a mod from the selected profile without deleting shared artifacts."
+        description = "Inspect, enable, disable, reorder, rename or uninstall a mod without deleting shared artifacts. Preview uninstall for save dependencies; a blocked removal requires force_contaminate."
     )]
     async fn mod_manage(&self, Parameters(input): Parameters<ManageInput>) -> ToolResult {
         respond(manage(&self.state, input).await)
@@ -240,12 +245,16 @@ async fn manage(state: &State, input: ManageInput) -> Result<Value> {
                 profile.mods[index..].iter().all(|m| m.lock.is_none()),
                 "uninstall would remove or shift a pinned mod"
             );
-            priority = None;
-            let removed = profile.mods.remove(index);
-            if !input.dry_run {
-                state.profiles.update(&profile).await?;
-            }
-            return Ok(json!({"dry_run": input.dry_run, "mod": removed, "priority": priority}));
+            let save_gate = save_removal_gate(state, &profile, &input.mod_id).await?;
+            return uninstall(
+                state,
+                profile,
+                index,
+                save_gate,
+                input.dry_run,
+                input.force_contaminate,
+            )
+            .await;
         }
         Action::Inspect => unreachable!(),
     };
@@ -254,6 +263,115 @@ async fn manage(state: &State, input: ManageInput) -> Result<Value> {
         state.profiles.update(&profile).await?;
     }
     Ok(report)
+}
+
+async fn save_removal_gate(
+    state: &State,
+    profile: &Profile,
+    mod_id: &str,
+) -> Result<Option<SaveRemovalGateReport>> {
+    let Some(analyzer) = modde_games::resolve_save_dependency_analyzer(profile.game_id.as_str())
+    else {
+        return Ok(None);
+    };
+    state.production_paths()?;
+    let context = modde_games::library::context::for_game(
+        &state.settings().await,
+        profile.game_id.as_str(),
+        state.db(),
+    )
+    .await
+    .context("resolve installation for save removal gate")?;
+    Ok(Some(
+        analyze_save_removal(state, &context.saves, mod_id, analyzer).await?,
+    ))
+}
+
+async fn analyze_save_removal(
+    state: &State,
+    saves: &SaveContext,
+    mod_id: &str,
+    analyzer: &'static dyn SaveDependencyAnalyzer,
+) -> Result<SaveRemovalGateReport> {
+    let mod_dir = artifact_path(state, mod_id)?;
+    let mod_id = mod_id.to_owned();
+    let live = saves
+        .directory
+        .clone()
+        .context("configure this installation's save_directory before uninstalling")?;
+    let vault = state.data_dir.join("saves").join(saves.scope.as_str());
+    tokio::task::spawn_blocking(move || {
+        let roots = [live, vault];
+        for root in &roots {
+            match std::fs::read_dir(root) {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("read save root {}", root.display()));
+                }
+            }
+        }
+        analyzer.analyze_mod_removal(&mod_id, &mod_dir, &roots)
+    })
+    .await?
+    .context("analyze save dependencies before uninstall")
+}
+
+async fn uninstall(
+    state: &State,
+    mut profile: Profile,
+    index: usize,
+    save_gate: Option<SaveRemovalGateReport>,
+    dry_run: bool,
+    force_contaminate: bool,
+) -> Result<Value> {
+    let blocked = save_gate
+        .as_ref()
+        .is_some_and(SaveRemovalGateReport::is_blocked);
+    ensure!(
+        dry_run || !blocked || force_contaminate,
+        "uninstall blocked by save dependencies; preview with dry_run=true or set force_contaminate=true to accept permanent save contamination"
+    );
+    let gate = save_gate.map(|report| {
+        let safety = match report.safety {
+            ModSafety::SaveBreaking => "save_breaking",
+            ModSafety::SaveSafe => "save_safe",
+            ModSafety::Unknown => "unknown",
+        };
+        let findings = report
+            .blocking_findings
+            .iter()
+            .map(|finding| {
+                json!({
+                    "save_path": finding.save_path,
+                    "profile": finding.profile,
+                    "dependency_kind": finding.dependency_kind.label(),
+                    "symbol": finding.symbol,
+                    "source_file": finding.source_file,
+                    "confidence": finding.confidence,
+                })
+            })
+            .collect::<Vec<_>>();
+        json!({
+            "safety": safety,
+            "analyzed_saves": report.analyzed_saves,
+            "blocked": blocked,
+            "blocking_findings": findings,
+            "warnings": report.warnings,
+        })
+    });
+    let removed = profile.mods.remove(index);
+    if !dry_run {
+        state.profiles.update(&profile).await?;
+    }
+    Ok(json!({
+        "dry_run": dry_run,
+        "mod": removed,
+        "priority": null,
+        "save_gate": gate,
+        "forced": !dry_run && blocked && force_contaminate,
+    }))
 }
 
 fn inspect_fomod(path: &Path) -> Result<Value> {
@@ -457,9 +575,29 @@ async fn install(state: &State, input: InstallInput) -> Result<Value> {
             "artifact already belongs to profile"
         );
         profile.mods.push(entry.clone());
-        state.profiles.update(&profile).await?;
+        persist_install(state, &profile, &entry.mod_id, &plan).await?;
     }
     Ok(json!({"dry_run": dry_run, "profile": profile.name, "mod": entry, "plan": plan}))
+}
+
+async fn persist_install(
+    state: &State,
+    profile: &Profile,
+    mod_id: &str,
+    plan: &installer::InstallPlan,
+) -> Result<()> {
+    let profile_id = profile.id.context("profile has no database ID")?;
+    state.profiles.update(profile).await?;
+    state
+        .db()
+        .record_install(
+            profile_id,
+            &ModId::from(mod_id),
+            plan,
+            InstallStatus::Installed,
+        )
+        .await
+        .context("persist executed install manifest")
 }
 
 pub(super) enum NexusArtifact {
@@ -519,11 +657,24 @@ fn stage(
             plan.method.label()
         );
         let destination = store.join(&entry.mod_id);
-        if !destination.exists() {
-            std::fs::create_dir_all(store)?;
-            let stage = tempfile::tempdir_in(store)?;
-            installer::execute(&mut plan, extracted.path(), stage.path())?;
-            std::fs::rename(stage.path(), destination)?;
+        std::fs::create_dir_all(store)?;
+        let stage = tempfile::tempdir_in(store)?;
+        // Some installers derive their layout from the destination basename.
+        let staged = stage.path().join(&entry.mod_id);
+        installer::execute(&mut plan, extracted.path(), &staged)?;
+        match destination.symlink_metadata() {
+            Ok(meta) => {
+                ensure!(
+                    meta.is_dir(),
+                    "invalid cached artifact: {}",
+                    destination.display()
+                );
+                verify_cached_artifact(&destination, &staged, &plan)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::rename(staged, destination)?;
+            }
+            Err(error) => return Err(error.into()),
         }
         entry.install_status = Some(InstallStatus::Installed);
         entry.installed_timestamp = Some(i64::try_from(
@@ -535,6 +686,38 @@ fn stage(
     entry.install_method = Some(plan.method.clone());
     entry.source_archive_hash = Some(hash);
     Ok((entry, plan))
+}
+
+fn verify_cached_artifact(
+    destination: &Path,
+    staged: &Path,
+    plan: &installer::InstallPlan,
+) -> Result<()> {
+    let mismatch = || {
+        format!(
+            "cached artifact differs from executed install: {}",
+            destination.display()
+        )
+    };
+    // Keep the shared artifact untouched. Verify replayed paths and contents
+    // before recording this plan's archive provenance for it.
+    ensure!(
+        modde_core::fs::count_files(destination)? == plan.staged_files.len() as u64,
+        "{}",
+        mismatch()
+    );
+    for file in &plan.staged_files {
+        let cached = destination.join(&file.rel_path);
+        let meta = cached.symlink_metadata().with_context(mismatch)?;
+        ensure!(meta.is_file() && meta.len() == file.size, "{}", mismatch());
+        ensure!(
+            installer::xxh64_file_hex(&cached)?
+                == installer::xxh64_file_hex(&staged.join(&file.rel_path))?,
+            "{}",
+            mismatch()
+        );
+    }
+    Ok(())
 }
 
 async fn updates(state: &State, input: UpdatesInput) -> Result<Value> {
@@ -622,7 +805,7 @@ async fn updates(state: &State, input: UpdatesInput) -> Result<Value> {
         .transpose()?;
     let game = profile.game_id.clone();
     let store = state.data_dir.join("store");
-    let ((entry, _), _guard) = tokio::task::spawn_blocking(move || {
+    let ((entry, plan), _guard) = tokio::task::spawn_blocking(move || {
         let _scratch = scratch;
         let result = stage(&store, &game, entry, &archive, choices, false)?;
         Ok::<_, anyhow::Error>((result, _guard))
@@ -633,7 +816,7 @@ async fn updates(state: &State, input: UpdatesInput) -> Result<Value> {
         "target file already belongs to profile"
     );
     profile.mods[index] = entry.clone();
-    state.profiles.update(&profile).await?;
+    persist_install(state, &profile, &entry.mod_id, &plan).await?;
     Ok(json!({"applied": true, "mod": entry}))
 }
 
@@ -647,11 +830,7 @@ mod tests {
     async fn processed_install_ignores_raw_collection_and_ambiguous_legacy_cache() {
         let temp = tempfile::tempdir().unwrap();
         let archive = temp.path().join("mod.zip");
-        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
-        zip.start_file("Wrapper/mod.dll", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(b"mod data").unwrap();
-        zip.finish().unwrap();
+        write_dll_archive(&archive);
         let store = temp.path().join("store");
         let game = GameId::from("unknown-game");
         let (mod_id, file_id) = (NexusModId::from(1), NexusFileId::from(2));
@@ -665,8 +844,13 @@ mod tests {
             mod_id: nexus_artifact_id("test", mod_id, file_id, NexusArtifact::Processed),
             ..EnabledMod::default()
         };
-        let (entry, _) = stage(&store, &game, entry, &archive, None, false).unwrap();
-        let processed = store.join(entry.mod_id);
+        let (installed, fresh) =
+            stage(&store, &game, entry.clone(), &archive, None, false).unwrap();
+        let (_, reused) = stage(&store, &game, entry.clone(), &archive, None, false).unwrap();
+        assert_eq!(fresh.staged_files, reused.staged_files);
+        assert_eq!(reused.staged_files[0].rel_path, "__dll_overlay__/mod.dll");
+        assert_eq!(reused.staged_files[0].origin_rel_path, "Wrapper/mod.dll");
+        let processed = store.join(installed.mod_id);
         assert_eq!(
             std::fs::read(processed.join("__dll_overlay__/mod.dll")).unwrap(),
             b"mod data"
@@ -676,5 +860,177 @@ mod tests {
             std::fs::read(raw.join("Wrapper/mod.dll")).unwrap(),
             b"mod data"
         );
+        // Same-size drift must not be recorded as if it came from this archive.
+        let dll = processed.join("__dll_overlay__/mod.dll");
+        std::fs::write(&dll, b"tampered").unwrap();
+        let error = stage(&store, &game, entry, &archive, None, false).unwrap_err();
+        assert!(error.to_string().contains("cached artifact differs"));
+        assert_eq!(std::fs::read(dll).unwrap(), b"tampered");
+    }
+
+    fn write_dll_archive(path: &Path) {
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        zip.start_file("Wrapper/mod.dll", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"mod data").unwrap();
+        zip.finish().unwrap();
+    }
+
+    async fn fixture_profile(
+        state: &State,
+        game: &str,
+        name: &str,
+        mods: Vec<EnabledMod>,
+    ) -> Profile {
+        let mut profile = Profile {
+            id: None,
+            name: name.into(),
+            game_id: GameId::from(game),
+            source: Default::default(),
+            mods,
+            overrides: state.data_dir.join(name).join("overrides"),
+            load_order_rules: Default::default(),
+            load_order_lock: None,
+        };
+        profile.id = Some(state.profiles.create(&profile).await.unwrap());
+        profile
+    }
+
+    #[tokio::test]
+    async fn local_install_records_transformed_files_for_each_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let server = ModdeMcpServer::with_settings(
+            modde_core::settings::AppSettings::default(),
+            temp.path().join("db.sqlite"),
+        )
+        .await
+        .unwrap();
+        let state = &server.state;
+        let archive = temp.path().join("mod.zip");
+        write_dll_archive(&archive);
+        for name in ["first", "second"] {
+            let profile = fixture_profile(state, "unknown-game", name, Vec::new()).await;
+            let result = install(
+                state,
+                InstallInput {
+                    game_id: None,
+                    profile: Some(name.into()),
+                    source: Source::Local {
+                        path: archive.clone(),
+                    },
+                    fomod_choices: None,
+                    dry_run: false,
+                },
+            )
+            .await
+            .unwrap();
+            let id = ModId::from(result["mod"]["mod_id"].as_str().unwrap());
+            let files = state
+                .db()
+                .installed_files_for_mod(profile.id.unwrap(), &id)
+                .await
+                .unwrap();
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].rel_path, "__dll_overlay__/mod.dll");
+            assert_eq!(files[0].origin_rel_path, "Wrapper/mod.dll");
+            assert_eq!(files[0].size, 8);
+        }
+    }
+
+    #[cfg(feature = "bethesda")]
+    #[tokio::test]
+    async fn scoped_uninstall_previews_parked_and_vault_dependencies_and_requires_force() {
+        let temp = tempfile::tempdir().unwrap();
+        let server = ModdeMcpServer::with_settings(
+            modde_core::settings::AppSettings::default(),
+            temp.path().join("db.sqlite"),
+        )
+        .await
+        .unwrap();
+        let state = &server.state;
+        let entry = EnabledMod {
+            mod_id: "fixture-mod".into(),
+            enabled: true,
+            ..EnabledMod::default()
+        };
+        let profile = fixture_profile(state, "skyrim-se", "selected", vec![entry.clone()]).await;
+        let other_profile = fixture_profile(state, "skyrim-se", "other", vec![entry]).await;
+        let mod_dir = artifact_path(state, "fixture-mod").unwrap();
+        std::fs::create_dir_all(&mod_dir).unwrap();
+        std::fs::write(mod_dir.join("Quest.esp"), b"plugin").unwrap();
+        let live = temp.path().join("live");
+        let parked = live.join("parked").join("earlier.ess");
+        let vault = temp.path().join("saves/selected-scope/vault.ess");
+        let unrelated = temp.path().join("saves/other-scope/unrelated.ess");
+        for save in [&parked, &vault, &unrelated] {
+            std::fs::create_dir_all(save.parent().unwrap()).unwrap();
+            std::fs::write(
+                save,
+                b"TESV_SAVEGAME\x01\0\0\0\0\0\0\0\0\0 plugins Quest.esp ",
+            )
+            .unwrap();
+        }
+        let saves = SaveContext {
+            game_id: profile.game_id.clone(),
+            scope: GameId::from("selected-scope"),
+            directory: Some(live),
+        };
+        let analyzer = modde_games::resolve_save_dependency_analyzer("skyrim-se").unwrap();
+        let gate = analyze_save_removal(state, &saves, "fixture-mod", analyzer)
+            .await
+            .unwrap();
+        let preview = uninstall(state, profile.clone(), 0, Some(gate.clone()), true, false)
+            .await
+            .unwrap();
+        let findings = preview["save_gate"]["blocking_findings"]
+            .as_array()
+            .unwrap();
+        assert_eq!(findings.len(), 2);
+        for path in [parked, vault] {
+            assert!(
+                findings
+                    .iter()
+                    .any(|finding| finding["save_path"] == json!(path))
+            );
+        }
+        let refused = uninstall(state, profile.clone(), 0, Some(gate.clone()), false, false)
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("force_contaminate=true"));
+        let profile_id = profile.id.unwrap();
+        assert_eq!(
+            state
+                .db()
+                .load_profile_by_id(profile_id)
+                .await
+                .unwrap()
+                .mods
+                .len(),
+            1
+        );
+        let forced = uninstall(state, profile, 0, Some(gate), false, true)
+            .await
+            .unwrap();
+        assert_eq!(forced["forced"], true);
+        assert!(
+            state
+                .db()
+                .load_profile_by_id(profile_id)
+                .await
+                .unwrap()
+                .mods
+                .is_empty()
+        );
+        assert_eq!(
+            state
+                .db()
+                .load_profile_by_id(other_profile.id.unwrap())
+                .await
+                .unwrap()
+                .mods
+                .len(),
+            1
+        );
+        assert_eq!(std::fs::read(mod_dir.join("Quest.esp")).unwrap(), b"plugin");
     }
 }
