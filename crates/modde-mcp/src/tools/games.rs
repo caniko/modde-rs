@@ -91,7 +91,7 @@ impl ModdeMcpServer {
     }
 
     #[tool(
-        description = "List or sync launcher libraries, inspect an installation, preview its launch command, or set its GPU."
+        description = "List or sync launcher libraries, inspect an installation, preview its launch command (environment entries are assignments or null to unset), or set its GPU."
     )]
     async fn library_manage(&self, Parameters(input): Parameters<LibraryInput>) -> ToolResult {
         respond(library_manage(&self.state, input).await)
@@ -289,9 +289,18 @@ async fn library_manage(state: &State, input: LibraryInput) -> Result<Value> {
             }
             library::launch::validate(game, &launch, &catalogue.games)?;
             let command = library::launch::direct_command(game, &launch)?;
+            let environment = command
+                .get_envs()
+                .map(|(key, value)| {
+                    (
+                        key.to_string_lossy(),
+                        value.map(std::ffi::OsStr::to_string_lossy),
+                    )
+                })
+                .collect::<std::collections::BTreeMap<_, _>>();
             Ok(
                 json!({"program": command.get_program().to_string_lossy(), "args": command.get_args().map(std::ffi::OsStr::to_string_lossy).collect::<Vec<_>>(),
-                "working_directory": command.get_current_dir()}),
+                "working_directory": command.get_current_dir(), "environment": environment}),
             )
         }
         LibraryAction::SetGpu => {

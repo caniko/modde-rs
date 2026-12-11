@@ -261,6 +261,9 @@ async fn deploy(state: &State, input: DeployInput) -> Result<Value> {
             if alternate_backup.try_exists()? {
                 std::fs::remove_file(&alternate_backup)?;
             }
+            plugin
+                .post_deploy_at(&install, prefix)
+                .context("post-deployment hook failed after restoring the previous generation")?;
         }
         return Ok(json!({"dry_run": !write, "staging": staging, "backup": backup}));
     }

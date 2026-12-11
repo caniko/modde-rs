@@ -264,29 +264,22 @@ fn archive(path: &Path, entries: &[(&str, &[u8])]) {
 }
 
 #[cfg(target_os = "linux")]
-#[tokio::test]
-async fn select_snapshots_the_outgoing_profiles_mod_fingerprint() {
+async fn production_session(
+    root: &Path,
+    game_id: &str,
+    game: &Path,
+) -> (Client, tokio::process::Child, String) {
     use std::process::Stdio;
 
-    use modde_core::library::{LaunchSettings, LibraryPreferences, atomic_json};
-
-    let root = tempfile::tempdir().unwrap();
-    let config = root.path().join("config");
-    let data = root.path().join("data");
-    let game = root.path().join("game");
-    let saves = root.path().join("saves");
-    let game_id = "cyberpunk2077";
-    for path in [&game, &saves] {
-        std::fs::create_dir(path).unwrap();
-    }
+    let config = root.join("config");
     let mut settings = AppSettings::default();
-    settings.set_game_path(&GameId::from(game_id), game.clone());
+    settings.set_game_path(&GameId::from(game_id), game.to_path_buf());
     settings.save_to(&config.join("modde/settings.toml"));
     let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_modde-mcp"))
-        .env("HOME", root.path())
-        .env("XDG_CONFIG_HOME", &config)
-        .env("XDG_DATA_HOME", &data)
-        .env("XDG_CACHE_HOME", root.path().join("cache"))
+        .env("HOME", root)
+        .env("XDG_CONFIG_HOME", config)
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("XDG_CACHE_HOME", root.join("cache"))
         .env("MODDE_DATABASE_BACKEND", "sqlite")
         .env_remove("MODDE_DATABASE_URL")
         .stdin(Stdio::piped())
@@ -306,16 +299,130 @@ async fn select_snapshots_the_outgoing_profiles_mod_fingerprint() {
         .find(|row| row["install_path"] == json!(game))
         .unwrap()["id"]
         .as_str()
-        .unwrap();
+        .unwrap()
+        .to_owned();
+    (client, child, installation)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn launch_command_reports_environment_assignments_and_removals() {
+    use modde_core::library::{LaunchSettings, LibraryPreferences, atomic_json};
+
+    let root = tempfile::tempdir().unwrap();
+    let game = root.path().join("game");
+    let prefix = root.path().join("wine-prefix");
+    std::fs::create_dir(&game).unwrap();
+    let (client, mut child, installation) =
+        production_session(root.path(), "cyberpunk2077", &game).await;
+    let program = std::env::current_exe().unwrap();
+    let mut prefs = LibraryPreferences::default();
+    prefs.launches.insert(
+        installation.clone(),
+        LaunchSettings {
+            executable: Some(program.clone()),
+            prefix: Some(prefix.clone()),
+            environment: [("MODDE_FIXTURE".to_owned(), "value with spaces".to_owned())].into(),
+            ..Default::default()
+        },
+    );
+    atomic_json(&root.path().join("data/modde/library.json"), &prefs).unwrap();
+    let result = call(
+        &client,
+        "library_manage",
+        json!({"action":"launch_command", "installation_id":installation}),
+    )
+    .await;
+    assert_eq!(result["program"], json!(program));
+    let env = result["environment"].as_object().unwrap();
+    assert_eq!(env["WINEPREFIX"], json!(prefix));
+    assert_eq!(env["MODDE_FIXTURE"], "value with spaces");
+    assert_eq!(env.get("STEAM_COMPAT_DATA_PATH"), Some(&Value::Null));
+    assert_eq!(env.get("MODDE_STEAM_API_KEY"), Some(&Value::Null));
+    client.cancel().await.unwrap();
+    child.kill().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn rollback_refreshes_generated_state_in_the_selected_prefix() {
+    let root = tempfile::tempdir().unwrap();
+    let game = root.path().join("game");
+    let prefix = root.path().join("wine-prefix");
+    let game_id = "baldurs-gate3";
+    std::fs::create_dir(&game).unwrap();
+    let (client, mut child, _) = production_session(root.path(), game_id, &game).await;
+    call(
+        &client,
+        "profile_manage",
+        json!({"action":"create", "game_id":game_id, "profile":"restore", "dry_run":false}),
+    )
+    .await;
+    let data = root.path().join("data/modde");
+    let current = data.join("profiles/restore/staging");
+    let previous = data.join("profiles/restore/staging.bak");
+    let store = data.join("store/fixture");
+    for path in [&current, &previous, &store] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let pak = store.join("Restored.pak");
+    std::fs::write(&pak, b"restored mod").unwrap();
+    std::os::unix::fs::symlink(pak, previous.join("Restored.pak")).unwrap();
+    let mods = prefix.join("drive_c/users/steamuser/AppData/Local/Larian Studios/Baldur's Gate 3");
+    let settings = mods.join("PlayerProfiles/Public/modsettings.lsx");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, "newer generation").unwrap();
+    for dry_run in [true, false] {
+        call(
+            &client,
+            "deploy_manage",
+            json!({"action":"rollback", "game_id":game_id, "profile":"restore", "prefix":prefix, "dry_run":dry_run}),
+        )
+        .await;
+        if dry_run {
+            assert_eq!(
+                std::fs::read_to_string(&settings).unwrap(),
+                "newer generation"
+            );
+            assert!(previous.is_dir());
+        } else {
+            assert!(
+                std::fs::read_to_string(&settings)
+                    .unwrap()
+                    .contains("value=\"Restored\"")
+            );
+            assert_eq!(
+                std::fs::read(mods.join("Mods/Restored.pak")).unwrap(),
+                b"restored mod"
+            );
+        }
+    }
+    client.cancel().await.unwrap();
+    child.kill().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn select_snapshots_the_outgoing_profiles_mod_fingerprint() {
+    use modde_core::library::{LaunchSettings, LibraryPreferences, atomic_json};
+
+    let root = tempfile::tempdir().unwrap();
+    let game = root.path().join("game");
+    let saves = root.path().join("saves");
+    let game_id = "cyberpunk2077";
+    for path in [&game, &saves] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let (client, mut child, installation) = production_session(root.path(), game_id, &game).await;
     let mut preferences = LibraryPreferences::default();
     preferences.launches.insert(
-        installation.to_owned(),
+        installation,
         LaunchSettings {
             save_directory: Some(saves.clone()),
             ..Default::default()
         },
     );
-    atomic_json(&data.join("modde/library.json"), &preferences).unwrap();
+    atomic_json(&root.path().join("data/modde/library.json"), &preferences).unwrap();
     for (action, profile) in [
         ("create", "outgoing"),
         ("create", "incoming"),
