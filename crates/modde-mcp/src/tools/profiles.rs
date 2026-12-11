@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, ensure};
+use modde_core::db::HiddenFile;
+use modde_core::installer::{InstallStatus, StagedFile};
 use modde_core::lockfile::{self, ExportOptions, ModdeLock};
 use modde_core::profile::{ForkOptions, LoadOrderLock, LockReason, Profile, validate_profile_name};
 use modde_core::{EnabledMod, PluginEntry};
@@ -71,7 +73,7 @@ impl ModdeMcpServer {
     }
 
     #[tool(
-        description = "Export, verify, or import a portable modde lockfile. Import restores profile metadata, not missing artifacts or executable patcher definitions."
+        description = "Export, verify, or import a portable modde lockfile. Import tracks verified local files, reports missing artifacts, and does not install files or restore executable patcher definitions."
     )]
     async fn lockfile_manage(&self, Parameters(input): Parameters<LockInput>) -> ToolResult {
         respond(lockfile(&self.state, input).await)
@@ -271,12 +273,13 @@ async fn lockfile(state: &State, input: LockInput) -> Result<Value> {
         .await?;
     if matches!(input.action, LockAction::Export) {
         let profile = state.profile(input.game_id, input.profile).await?;
-        let lock = lockfile::export_profile_lock(
+        let lock = lockfile::export_profile_lock_at(
             state.db(),
             &profile,
             ExportOptions {
                 allow_incomplete: input.allow_incomplete,
             },
+            &state.data_dir,
         )
         .await?;
         if !input.dry_run
@@ -299,7 +302,7 @@ async fn lockfile(state: &State, input: LockInput) -> Result<Value> {
                 "lock profile mismatch"
             );
         }
-        let report = lockfile::verify_lock_against_disk(&lock).await?;
+        let report = lockfile::verify_lock_against_disk_at(&lock, &state.data_dir).await?;
         return Ok(
             json!({"signature_count": report.signature_count, "checked_files": report.checked_files, "warnings": report.warnings}),
         );
@@ -316,9 +319,35 @@ async fn lockfile(state: &State, input: LockInput) -> Result<Value> {
     profile.load_order_lock = lock.payload.profile.load_order_lock;
     let mut mods = lock.payload.mods;
     mods.sort_by_key(|m| m.order);
-    profile.mods = mods
-        .into_iter()
-        .map(|m| EnabledMod {
+    profile.mods.reserve(mods.len());
+    let mut installed = Vec::new();
+    let mut missing_artifacts = Vec::new();
+    let mut untracked_mods = Vec::new();
+    for mut m in mods {
+        let missing = lockfile::missing_store_files(&m, &state.data_dir).await?;
+        let install_status = if m.files.is_empty() {
+            untracked_mods.push(m.mod_id.clone());
+            None
+        } else if missing.is_empty() {
+            if !input.dry_run {
+                let files = std::mem::take(&mut m.files)
+                    .into_iter()
+                    .map(|file| StagedFile {
+                        rel_path: file.rel_path,
+                        origin_rel_path: file.origin_rel_path,
+                        size: file.size,
+                        merge_group: file.merge_group,
+                    })
+                    .collect();
+                installed.push((m.mod_id.clone(), files));
+            }
+            Some(InstallStatus::Installed)
+        } else {
+            // Partial manifests would make the mod look reproducible on export.
+            missing_artifacts.push(json!({"mod_id": m.mod_id, "files": missing}));
+            None
+        };
+        profile.mods.push(EnabledMod {
             mod_id: m.mod_id,
             display_name: m.display_name,
             enabled: m.enabled,
@@ -334,37 +363,38 @@ async fn lockfile(state: &State, input: LockInput) -> Result<Value> {
             lock: None,
             install_method: m.install_method,
             source_archive_hash: m.source_archive_hash,
-            install_status: None,
-        })
-        .collect();
+            install_status,
+        });
+    }
     let id = if input.dry_run {
         None
     } else {
-        Some(state.profiles.create(&profile).await?)
-    };
-    if let Some(id) = id {
-        for hidden in &lock.payload.hidden_files {
-            state
-                .db()
-                .hide_file(
-                    id,
-                    &modde_core::ModId::from(hidden.mod_id.as_str()),
-                    &hidden.rel_path,
-                )
-                .await?;
-        }
+        let hidden = lock
+            .payload
+            .hidden_files
+            .into_iter()
+            .map(|file| HiddenFile {
+                mod_id: file.mod_id,
+                rel_path: file.rel_path,
+            })
+            .collect::<Vec<_>>();
         let plugins = lock
             .payload
             .plugin_order
-            .iter()
+            .into_iter()
             .map(|plugin| PluginEntry {
-                plugin_name: plugin.plugin_name.clone(),
+                plugin_name: plugin.plugin_name,
                 sort_index: plugin.sort_index,
                 enabled: plugin.enabled,
             })
             .collect::<Vec<_>>();
-        state.db().set_plugin_order(id, &plugins).await?;
-    }
+        Some(
+            state
+                .db()
+                .create_profile_with_metadata(&profile, &installed, &hidden, &plugins)
+                .await?,
+        )
+    };
     // Embedded signatures establish integrity, not trust in executable definitions.
     let omitted_patchers: Vec<_> = lock
         .payload
@@ -373,6 +403,228 @@ async fn lockfile(state: &State, input: LockInput) -> Result<Value> {
         .map(|stage| &stage.name)
         .collect();
     Ok(
-        json!({"dry_run": input.dry_run, "profile": profile, "id": id, "reproducible": lock.payload.reproducible, "incomplete_reasons": lock.payload.incomplete_reasons, "omitted_patchers": omitted_patchers}),
+        json!({"dry_run": input.dry_run, "profile": profile, "id": id, "reproducible": lock.payload.reproducible, "incomplete_reasons": lock.payload.incomplete_reasons, "omitted_patchers": omitted_patchers, "missing_artifacts": missing_artifacts, "untracked_mods": untracked_mods}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use modde_core::hash;
+    use modde_core::installer::InstallMethod;
+    use modde_core::lockfile::{
+        HiddenFileLock, LockedFile, LockedMod, NexusProvenance, PluginEntryLock,
+    };
+    use modde_core::settings::AppSettings;
+
+    const GAME: &str = "cyberpunk2077";
+    const MOD: &str = "fixture";
+    const FILE: &str = "archive/pc/mod/main.archive";
+    const DATA: &[u8] = b"fixture file";
+
+    struct Fixture {
+        root: tempfile::TempDir,
+        server: ModdeMcpServer,
+        lock: ModdeLock,
+        store_file: PathBuf,
+    }
+
+    impl Fixture {
+        async fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let server =
+                ModdeMcpServer::with_settings(AppSettings::default(), root.path().join("modde.db"))
+                    .await
+                    .unwrap();
+            let source = new_profile(&server.state, "source".into(), GAME.into()).unwrap();
+            server.state.profiles.create(&source).await.unwrap();
+            let exported = super::lockfile(&server.state, export("source"))
+                .await
+                .unwrap();
+            let mut lock: ModdeLock = serde_json::from_value(exported["lock"].clone()).unwrap();
+            let store_file = root.path().join("store").join(MOD).join(FILE);
+            fs::create_dir_all(store_file.parent().unwrap()).unwrap();
+            fs::write(&store_file, DATA).unwrap();
+            lock.payload.profile.mod_order.push(MOD.into());
+            lock.payload.mods.push(LockedMod {
+                order: 0,
+                mod_id: MOD.into(),
+                display_name: Some("Fixture".into()),
+                enabled: true,
+                version: None,
+                nexus: Some(NexusProvenance {
+                    game_domain: GAME.into(),
+                    mod_id: 7,
+                    file_id: 11,
+                }),
+                source_archive_hash: Some("feedfacefeedface".into()),
+                install_method: Some(InstallMethod::BareExtract),
+                fomod_config: None,
+                files: vec![LockedFile {
+                    rel_path: FILE.into(),
+                    origin_rel_path: format!("wrapper/{FILE}"),
+                    size: DATA.len() as u64,
+                    sha256: hash::sha256_hex(DATA),
+                    xxh64: format!("{:016x}", hash::hash_file_xxh64(&store_file).await.unwrap()),
+                    xxh3: format!(
+                        "{:016x}",
+                        hash::hash_file_xxhash(&store_file).await.unwrap()
+                    ),
+                    merge_group: Some("scripts".into()),
+                }],
+            });
+            lock.payload.hidden_files.push(HiddenFileLock {
+                mod_id: MOD.into(),
+                rel_path: FILE.into(),
+            });
+            lock.payload.plugin_order.push(PluginEntryLock {
+                plugin_name: "fixture.esp".into(),
+                sort_index: 0,
+                enabled: true,
+            });
+            Self {
+                root,
+                server,
+                lock,
+                store_file,
+            }
+        }
+
+        fn add_missing_file(&mut self) {
+            let files = &mut self.lock.payload.mods[0].files;
+            let mut missing = files[0].clone();
+            missing.rel_path = "absent.archive".into();
+            files.insert(0, missing);
+        }
+
+        async fn import(&self, dry_run: bool) -> Result<Value> {
+            let mut lock = self.lock.clone();
+            let (secret, _) = lockfile::generate_keypair().unwrap();
+            let key =
+                lockfile::signing_key_from_secret_file(&lockfile::to_pretty_json(&secret).unwrap())
+                    .unwrap();
+            lockfile::sign_lock(&mut lock, &key).unwrap();
+            self.import_lock(&lock, dry_run).await
+        }
+
+        async fn import_lock(&self, lock: &ModdeLock, dry_run: bool) -> Result<Value> {
+            let path = self.root.path().join("portable.lock");
+            fs::write(&path, lockfile::to_pretty_json(lock).unwrap()).unwrap();
+            super::lockfile(
+                &self.server.state,
+                LockInput {
+                    action: LockAction::Import,
+                    profile: Some("imported".into()),
+                    game_id: Some(GAME.into()),
+                    path: Some(path),
+                    allow_incomplete: false,
+                    dry_run,
+                },
+            )
+            .await
+        }
+
+        async fn assert_not_published(&self) {
+            let db = self.server.state.db();
+            assert!(matches!(
+                db.load_profile("imported", &GAME.into()).await,
+                Err(modde_core::CoreError::ProfileNotFound(_))
+            ));
+        }
+    }
+
+    fn export(profile: &str) -> LockInput {
+        LockInput {
+            action: LockAction::Export,
+            profile: Some(profile.into()),
+            game_id: Some(GAME.into()),
+            path: None,
+            allow_incomplete: false,
+            dry_run: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn lockfile_import_reexports_verified_manifest() {
+        let fixture = Fixture::new().await;
+        fixture.import(true).await.unwrap();
+        fixture.assert_not_published().await;
+        fixture.import(false).await.unwrap();
+        let result = super::lockfile(&fixture.server.state, export("imported"))
+            .await
+            .unwrap();
+        let reexport: ModdeLock = serde_json::from_value(result["lock"].clone()).unwrap();
+        assert!(reexport.payload.reproducible);
+        assert_eq!(reexport.payload.mods, fixture.lock.payload.mods);
+        assert_eq!(
+            reexport.payload.hidden_files,
+            fixture.lock.payload.hidden_files
+        );
+        assert_eq!(
+            reexport.payload.plugin_order,
+            fixture.lock.payload.plugin_order
+        );
+        assert_eq!(fs::read(&fixture.store_file).unwrap(), DATA);
+    }
+
+    #[tokio::test]
+    async fn lockfile_import_reports_missing_without_tracking_partial_manifest() {
+        let mut fixture = Fixture::new().await;
+        fixture.add_missing_file();
+        let report = fixture.import(false).await.unwrap();
+        assert_eq!(
+            report["missing_artifacts"],
+            json!([{"mod_id": MOD, "files": ["absent.archive"]}])
+        );
+        let id = report["id"].as_i64().unwrap();
+        let db = fixture.server.state.db();
+        assert!(db.installed_files_for_profile(id).await.unwrap().is_empty());
+        assert_eq!(
+            db.load_profile_by_id(id).await.unwrap().mods[0].install_status,
+            None
+        );
+        assert!(
+            super::lockfile(&fixture.server.state, export("imported"))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn lockfile_import_rejects_tampering_even_with_missing_files() {
+        let mut fixture = Fixture::new().await;
+        fixture.add_missing_file();
+        fs::write(&fixture.store_file, b"changed file").unwrap();
+        for dry_run in [true, false] {
+            let error = fixture.import(dry_run).await.unwrap_err();
+            assert!(matches!(
+                error.downcast_ref(),
+                Some(modde_core::CoreError::HashMismatch { .. })
+            ));
+            fixture.assert_not_published().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn lockfile_import_rejects_parent_escape() {
+        let mut fixture = Fixture::new().await;
+        fixture.lock.payload.mods[0].files[0].rel_path = "../outside.archive".into();
+        let error = fixture.import_lock(&fixture.lock, false).await.unwrap_err();
+        assert!(error.to_string().contains("invalid relative path"));
+        fixture.assert_not_published().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn lockfile_import_rejects_symlink_to_matching_file_outside_store() {
+        let fixture = Fixture::new().await;
+        let outside = fixture.root.path().join("outside.archive");
+        fs::rename(&fixture.store_file, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &fixture.store_file).unwrap();
+        let error = fixture.import(false).await.unwrap_err();
+        assert!(error.to_string().contains("without symlinks"));
+        fixture.assert_not_published().await;
+    }
 }

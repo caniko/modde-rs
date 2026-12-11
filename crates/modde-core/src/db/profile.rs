@@ -6,6 +6,18 @@ use super::*;
 
 impl ModdeDb {
     pub async fn create_profile(&self, profile: &Profile) -> Result<i64> {
+        self.create_profile_with_metadata(profile, &[], &[], &[])
+            .await
+    }
+
+    /// Create a profile and publish its restored metadata in the same transaction.
+    pub async fn create_profile_with_metadata(
+        &self,
+        profile: &Profile,
+        installed: &[(String, Vec<StagedFile>)],
+        hidden: &[HiddenFile],
+        plugins: &[PluginEntry],
+    ) -> Result<i64> {
         let (source_type, source_data) = encode_source(&profile.source);
         let load_order_lock = encode_lock(profile.load_order_lock.as_ref());
 
@@ -29,6 +41,17 @@ impl ModdeDb {
         Self::insert_mods(&mut tx, id, &profile.mods).await?;
         Self::insert_rules(&mut tx, id, &profile.load_order_rules).await?;
         Self::insert_profile_state_snapshot(&mut tx, id, profile).await?;
+        for (mod_id, files) in installed {
+            Self::insert_installed_files(&mut tx, id, mod_id, files).await?;
+        }
+        for file in hidden {
+            tx.execute(
+                "INSERT INTO hidden_files (profile_id, mod_id, rel_path) VALUES (?, ?, ?)",
+                &vals![id, file.mod_id.as_str(), file.rel_path.as_str()],
+            )
+            .await?;
+        }
+        Self::insert_plugin_order(&mut tx, id, plugins).await?;
         tx.commit().await?;
 
         Ok(id)

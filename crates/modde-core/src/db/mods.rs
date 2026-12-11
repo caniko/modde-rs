@@ -69,6 +69,15 @@ impl ModdeDb {
             &vals![profile_id],
         )
         .await?;
+        Self::insert_plugin_order(&mut tx, profile_id, plugins).await?;
+        tx.commit().await
+    }
+
+    pub(super) async fn insert_plugin_order(
+        tx: &mut DbTx<'_>,
+        profile_id: i64,
+        plugins: &[PluginEntry],
+    ) -> Result<()> {
         for plugin in plugins {
             tx.execute(
                 "INSERT INTO plugin_order (profile_id, plugin_name, sort_index, enabled)
@@ -82,7 +91,7 @@ impl ModdeDb {
             )
             .await?;
         }
-        tx.commit().await
+        Ok(())
     }
 
     /// Get the plugin order for a profile.
@@ -337,7 +346,18 @@ impl ModdeDb {
         )
         .await?;
 
-        for file in &plan.staged_files {
+        Self::insert_installed_files(&mut tx, profile_id, mod_id.as_str(), &plan.staged_files)
+            .await?;
+        tx.commit().await
+    }
+
+    pub(super) async fn insert_installed_files(
+        tx: &mut DbTx<'_>,
+        profile_id: i64,
+        mod_id: &str,
+        files: &[StagedFile],
+    ) -> Result<()> {
+        for file in files {
             tx.execute(
                 "INSERT INTO installed_mod_files
                     (profile_id, mod_id, rel_path, origin_rel_path, size, merge_group)
@@ -345,16 +365,14 @@ impl ModdeDb {
                 &vals![
                     profile_id,
                     mod_id,
-                    file.rel_path.clone(),
-                    file.origin_rel_path.clone(),
+                    file.rel_path.as_str(),
+                    file.origin_rel_path.as_str(),
                     file.size as i64,
-                    file.merge_group.clone(),
+                    file.merge_group.as_deref(),
                 ],
             )
             .await?;
         }
-
-        tx.commit().await?;
         Ok(())
     }
 
