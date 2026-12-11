@@ -651,7 +651,7 @@ async fn patcher(state: &State, input: PatcherInput) -> Result<Value> {
     let install = state.game_dir(&profile.game_id, input.game_dir).await?;
     let prefix = input.prefix.as_deref();
     if matches!(input.action, PatcherAction::Run) {
-        let count = modde_games::patcher::run_enabled_pipeline(
+        let report = modde_games::patcher::run_enabled_pipeline(
             &state.profiles,
             &profile,
             plugin,
@@ -659,7 +659,7 @@ async fn patcher(state: &State, input: PatcherInput) -> Result<Value> {
             prefix,
         )
         .await?;
-        Ok(json!({"ran": count, "profile": profile.name}))
+        Ok(json!({"ran": report.ran, "profile": profile.name}))
     } else {
         let root = plugin.mod_root_at(&install, prefix)?;
         let enabled = stages.into_iter().filter(|s| s.enabled).collect::<Vec<_>>();

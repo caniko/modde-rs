@@ -16,16 +16,30 @@ use super::fs_ops::{
 };
 use super::process::{run_command_stage, run_synthesis_stage};
 
+/// Outcome of an enabled patcher pipeline that completed successfully.
+#[derive(Debug, Default)]
+pub struct PatcherRun {
+    pub ran: usize,
+    pub skipped: Vec<String>,
+}
+
+/// Whether a patcher stage ran or reused its cached output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StageOutcome {
+    Ran,
+    CacheHit,
+}
+
 pub async fn run_enabled_pipeline(
     pm: &ProfileManager,
     profile: &Profile,
     game_plugin: &dyn crate::GamePlugin,
     install_dir: &Path,
     prefix: Option<&Path>,
-) -> Result<usize> {
+) -> Result<PatcherRun> {
     let profile_id = match profile.id {
         Some(id) => id,
-        None => return Ok(0),
+        None => return Ok(PatcherRun::default()),
     };
     let game_mod_dir = game_plugin
         .mod_root_at(install_dir, prefix)
@@ -47,8 +61,9 @@ pub async fn run_enabled_pipeline(
     .await?;
 
     let mut manifests = original_manifests.clone();
+    let mut report = PatcherRun::default();
     for stage in &enabled {
-        if let Err(error) = run_stage(
+        match run_stage(
             pm.db(),
             profile,
             game_plugin,
@@ -60,24 +75,28 @@ pub async fn run_enabled_pipeline(
         )
         .await
         {
-            restore_patcher_pipeline(
-                pm.db(),
-                profile,
-                &enabled,
-                game_plugin,
-                install_dir,
-                prefix,
-                &game_mod_dir,
-                &original_manifests,
-                &backup,
-            )
-            .await?;
-            return Err(error);
+            Ok(StageOutcome::Ran) => report.ran += 1,
+            Ok(StageOutcome::CacheHit) => report.skipped.push(stage.name.clone()),
+            Err(error) => {
+                restore_patcher_pipeline(
+                    pm.db(),
+                    profile,
+                    &enabled,
+                    game_plugin,
+                    install_dir,
+                    prefix,
+                    &game_mod_dir,
+                    &original_manifests,
+                    &backup,
+                )
+                .await?;
+                return Err(error);
+            }
         }
     }
     remove_dir_if_exists(&backup.root)?;
 
-    Ok(enabled.len())
+    Ok(report)
 }
 
 #[derive(Debug)]
@@ -216,7 +235,7 @@ pub async fn run_stage(
     game_mod_dir: &Path,
     stage: &PatcherStageRow,
     manifests: &mut HashMap<String, Vec<String>>,
-) -> Result<()> {
+) -> Result<StageOutcome> {
     validate_stage_definition(stage)?;
     validate_stage_runtime(stage, profile, game_plugin)?;
 
@@ -224,7 +243,7 @@ pub async fn run_stage(
     let execution = execute_stage(db, profile, install_dir, game_mod_dir, stage).await?;
     if execution.skipped {
         tracing::info!(stage = %stage.name, "skipped patcher stage (cache hit)");
-        return Ok(());
+        return Ok(StageOutcome::CacheHit);
     }
     let after = snapshot_dir(game_mod_dir).await?;
 
@@ -255,7 +274,7 @@ pub async fn run_stage(
     )
     .await?;
     manifests.insert(stage.name.clone(), next_manifest);
-    Ok(())
+    Ok(StageOutcome::Ran)
 }
 
 pub fn validate_synthesis_game(profile: &Profile) -> Result<()> {

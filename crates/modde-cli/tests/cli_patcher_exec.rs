@@ -86,10 +86,12 @@ fn add_command_stage(fx: &Fixture, script: &Path) {
     );
 }
 
-fn run_pipeline(fx: &Fixture) -> String {
+fn run_patcher(fx: &Fixture, stage: Option<&str>) -> String {
     let run = fx
         .cmd()
-        .args(["patcher", "run", "--profile", PROFILE, "--game", GAME])
+        .args(["patcher", "run"])
+        .args(stage)
+        .args(["--profile", PROFILE, "--game", GAME])
         .output()
         .expect("spawn modde patcher run");
     assert!(
@@ -117,7 +119,7 @@ fn patcher_run_executes_stage_records_manifest_and_caches() {
     add_command_stage(&fx, &script);
 
     // First run: the stage actually executes and produces the output.
-    let stdout = run_pipeline(&fx);
+    let stdout = run_patcher(&fx, None);
     assert!(
         stdout.contains("Ran 1 patcher stage(s)"),
         "unexpected run output:\n{stdout}"
@@ -146,15 +148,30 @@ fn patcher_run_executes_stage_records_manifest_and_caches() {
     );
 
     // Second run with unchanged inputs: cache hit, patcher not re-invoked.
-    let stdout = run_pipeline(&fx);
+    let stdout = run_patcher(&fx, None);
     assert!(
         stdout.contains(&format!("Skipped patcher stage '{STAGE}' (cache hit)")),
         "expected cache-hit skip:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("Ran 0 patcher stage(s)"),
+        "cache hits must not count as stage executions:\n{stdout}"
     );
     assert_eq!(
         invocation_count(&count_file),
         1,
         "cache hit must not re-invoke the patcher"
+    );
+
+    let stdout = run_patcher(&fx, Some(STAGE));
+    assert!(
+        stdout.contains(&format!("Skipped patcher stage '{STAGE}' (cache hit)")),
+        "expected cache-hit skip for a named stage:\n{stdout}"
+    );
+    assert_eq!(
+        invocation_count(&count_file),
+        1,
+        "cache hit must not re-invoke a named stage"
     );
 
     // DB state: the stage's output manifest records the file and the
