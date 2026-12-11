@@ -137,6 +137,42 @@ async fn foreign_proxy_is_neither_detected_nor_overwritten() {
 }
 
 #[tokio::test]
+async fn adopt_unmanaged_backs_up_and_replaces_existing_companion_dlls() {
+    let root = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let db = ModdeDb::open_memory().await.unwrap();
+    let mut options = local_options(source.path());
+    std::fs::write(root.path().join("ds.exe"), b"exe").unwrap();
+    std::fs::write(source.path().join("libxess.dll"), b"optiscaler-xess").unwrap();
+    let stock_xess = root.path().join("libxess.dll");
+    std::fs::write(&stock_xess, b"stock-game-xess").unwrap();
+
+    options.adopt_unmanaged = false;
+    options.dry_run = false;
+    let err = configure_game_optiscaler(&db, "death-stranding-dc", root.path(), &options)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("Refusing to overwrite an unowned file: libxess.dll")
+    );
+    assert_eq!(std::fs::read(&stock_xess).unwrap(), b"stock-game-xess");
+
+    options.adopt_unmanaged = true;
+    let applied = configure_game_optiscaler(&db, "death-stranding-dc", root.path(), &options)
+        .await
+        .unwrap();
+    assert!(applied.backup_dir.is_some());
+    assert_eq!(std::fs::read(&stock_xess).unwrap(), b"optiscaler-xess");
+
+    options.action = OptiScalerConfigureAction::Restore;
+    configure_game_optiscaler(&db, "death-stranding-dc", root.path(), &options)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&stock_xess).unwrap(), b"stock-game-xess");
+}
+
+#[tokio::test]
 async fn witcher_preview_targets_dx12_and_honors_hardware_override() {
     let root = tempfile::tempdir().unwrap();
     let source = tempfile::tempdir().unwrap();

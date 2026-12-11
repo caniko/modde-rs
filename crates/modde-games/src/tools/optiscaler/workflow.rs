@@ -982,14 +982,37 @@ fn check_write(
         return Ok(());
     }
     let rel = absolute.strip_prefix(&report.executable_dir)?;
+    let is_proxy_name = rel.to_str().is_some_and(|name| {
+        super::OPTISCALER_PROXY_DLLS
+            .iter()
+            .any(|proxy| proxy.eq_ignore_ascii_case(name))
+    });
+    let is_known_proxy = rel.to_str().is_some_and(|name| {
+        existing
+            .proxy_dlls
+            .iter()
+            .any(|proxy| proxy.eq_ignore_ascii_case(name))
+    });
+    let is_companion = !is_proxy_name
+        && (rel.to_str().is_some_and(|name| {
+            let lower = name.to_ascii_lowercase();
+            super::OPTISCALER_COMPANION_FILES
+                .iter()
+                .any(|companion| companion.eq_ignore_ascii_case(name))
+                || lower.starts_with("amd_fidelityfx_")
+                || lower.starts_with("libxess")
+                || lower == "libxell.dll"
+                || lower == "dlssg_to_fsr3_amd_is_better.dll"
+        }) || rel.components().next().is_some_and(|first| {
+            first
+                .as_os_str()
+                .to_str()
+                .is_some_and(|name| name.eq_ignore_ascii_case(super::OPTISCALER_AGILITY_DIR))
+        }));
     let known = rel == Path::new("OptiScaler.ini")
         || rel == Path::new("plugins/OptiPatcher.asi")
-        || rel.to_str().is_some_and(|name| {
-            existing
-                .proxy_dlls
-                .iter()
-                .any(|proxy| proxy.eq_ignore_ascii_case(name))
-        });
+        || is_known_proxy
+        || is_companion;
     if !(adopt && known) {
         report.blockers.push(format!(
             "Refusing to overwrite an unowned file: {}",
