@@ -5,6 +5,7 @@ use fomod_oxide::{DeclarativeConfig, ModuleConfig};
 use modde_core::installer::{self, InstallMethod, InstallProbe, InstallStatus};
 use modde_core::library::SaveContext;
 use modde_core::profile::{ReorderDirection, try_reorder};
+use modde_core::resolver::LoadOrderRule;
 use modde_core::{EnabledMod, GameId, ModId, NexusFileId, NexusModId, Profile};
 use modde_games::{ModSafety, SaveDependencyAnalyzer, SaveRemovalGateReport};
 use modde_sources::nexus::{
@@ -827,6 +828,21 @@ async fn persist_update(
         "target file already belongs to profile"
     );
     let previous = std::mem::replace(&mut profile.mods[index], entry.clone());
+    let mut replacement = None;
+    for rule in &mut profile.load_order_rules {
+        let (left, right) = match rule {
+            LoadOrderRule::LoadAfter { mod_id, after } => (mod_id, after),
+            LoadOrderRule::LoadBefore { mod_id, before } => (mod_id, before),
+            LoadOrderRule::Incompatible { mod_a, mod_b } => (mod_a, mod_b),
+        };
+        for endpoint in [left, right] {
+            if endpoint.as_str() == previous.mod_id {
+                endpoint.clone_from(
+                    replacement.get_or_insert_with(|| ModId::from(entry.mod_id.as_str())),
+                );
+            }
+        }
+    }
     persist_install(state, profile, &entry.mod_id, Some(&previous.mod_id), plan).await
 }
 
@@ -1073,6 +1089,128 @@ mod tests {
             )
             .unwrap();
             assert_eq!(farm.links.contains_key(path), visible);
+        }
+    }
+
+    #[tokio::test]
+    async fn nexus_update_keeps_load_order_and_incompatibility_rules_effective() {
+        let temp = tempfile::tempdir().unwrap();
+        let server = ModdeMcpServer::with_settings(
+            modde_core::settings::AppSettings::default(),
+            temp.path().join("db.sqlite"),
+        )
+        .await
+        .unwrap();
+        let state = &server.state;
+        let game = GameId::from("unknown-game");
+        let old = EnabledMod {
+            mod_id: "old-artifact".into(),
+            enabled: true,
+            ..EnabledMod::default()
+        };
+        let peer = EnabledMod {
+            mod_id: "peer".into(),
+            enabled: true,
+            ..EnabledMod::default()
+        };
+        let archive = temp.path().join("mod.zip");
+        write_dll_archive(&archive);
+        let (new, plan) = stage(
+            &state.data_dir.join("store"),
+            &game,
+            EnabledMod {
+                mod_id: "new-artifact".into(),
+                ..old.clone()
+            },
+            &archive,
+            None,
+            false,
+        )
+        .unwrap();
+        let old_id = || ModId::from(old.mod_id.as_str());
+        let peer_id = || ModId::from(peer.mod_id.as_str());
+        let cases = [
+            (
+                LoadOrderRule::LoadAfter {
+                    mod_id: old_id(),
+                    after: peer_id(),
+                },
+                Some(false),
+            ),
+            (
+                LoadOrderRule::LoadAfter {
+                    mod_id: peer_id(),
+                    after: old_id(),
+                },
+                Some(true),
+            ),
+            (
+                LoadOrderRule::LoadBefore {
+                    mod_id: old_id(),
+                    before: peer_id(),
+                },
+                Some(true),
+            ),
+            (
+                LoadOrderRule::LoadBefore {
+                    mod_id: peer_id(),
+                    before: old_id(),
+                },
+                Some(false),
+            ),
+            (
+                LoadOrderRule::Incompatible {
+                    mod_a: old_id(),
+                    mod_b: peer_id(),
+                },
+                None,
+            ),
+            (
+                LoadOrderRule::Incompatible {
+                    mod_a: peer_id(),
+                    mod_b: old_id(),
+                },
+                None,
+            ),
+        ];
+        let new_id = ModId::from(new.mod_id.as_str());
+        for (case, (rule, new_first)) in cases.into_iter().enumerate() {
+            // Put the expected winner first in the input, so it only wins
+            // after the resolver applies the constraint.
+            let index = usize::from(new_first == Some(true));
+            let mut mods = vec![old.clone(), peer.clone()];
+            mods.swap(0, index);
+            let mut profile =
+                fixture_profile(state, game.as_str(), &format!("case-{case}"), mods).await;
+            profile.load_order_rules.push(rule);
+            state.profiles.update(&profile).await.unwrap();
+            persist_update(state, &mut profile, index, &new, &plan)
+                .await
+                .unwrap();
+            let profile = state
+                .db()
+                .load_profile_by_id(profile.id.unwrap())
+                .await
+                .unwrap();
+            let resolved = modde_core::resolver::resolve(&profile);
+            match new_first {
+                Some(true) => assert_eq!(
+                    resolved.unwrap().order.as_slice(),
+                    [new_id.clone(), peer_id()]
+                ),
+                Some(false) => assert_eq!(
+                    resolved.unwrap().order.as_slice(),
+                    [peer_id(), new_id.clone()]
+                ),
+                None => {
+                    let modde_core::CoreError::FileConflict { mods, .. } = resolved.unwrap_err()
+                    else {
+                        panic!("expected incompatible mods");
+                    };
+                    assert!(mods.iter().any(|id| id == &new.mod_id));
+                    assert!(mods.iter().any(|id| id == &peer.mod_id));
+                }
+            }
         }
     }
 
