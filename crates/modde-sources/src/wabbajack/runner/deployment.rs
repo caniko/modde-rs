@@ -1,4 +1,6 @@
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
@@ -292,7 +294,9 @@ pub async fn deploy_mo2_to_game_tracked(
     package: &WabbajackPackageDigests,
     inventory_path: &Path,
 ) -> Result<WabbajackDeploymentInventory> {
-    let files = deployable_files(staging).await?;
+    let mut files = deployable_files(staging).await?;
+    // Choose stable casing when several staged paths introduce the same directory.
+    files.sort_unstable_by(|a, b| a.relative.cmp(&b.relative));
     tokio::fs::create_dir_all(game_dir).await?;
     let game_dir = tokio::fs::canonicalize(game_dir).await?;
     let _lock = lock_file(&inventory_path.with_extension("lock"))?;
@@ -322,13 +326,15 @@ pub async fn deploy_mo2_to_game_tracked(
     }
     let scratch = builder.tempdir_in(&game_dir)?;
     let mut changes = Vec::new();
-    for mut file in files {
+    let mut destinations = DestinationNames::default();
+    for file in files {
         let owned = previous_by_key.remove(&windows_key(&file.relative));
-        if let Some((relative, _)) = owned {
-            // Avoid leaving two files on disk after a case-only rename.
-            file.relative.clone_from(relative);
-        }
-        let relative = file.relative;
+        let relative = destinations
+            .resolve(
+                &game_dir,
+                owned.map_or(file.relative.as_path(), |(path, _)| path.as_path()),
+            )
+            .await?;
         let dest = game_dir.join(&relative);
         let live_hash = match live_file(&game_dir, &relative).await? {
             LiveFile::Absent => None,
@@ -409,6 +415,59 @@ struct DeployableFile {
 
 fn windows_key(path: &Path) -> String {
     path.to_string_lossy().to_lowercase()
+}
+
+/// Index existing and planned names once per directory. `None` marks names
+/// that are ambiguous under Windows case folding.
+#[derive(Default)]
+struct DestinationNames {
+    directories: HashMap<PathBuf, HashMap<String, Option<OsString>>>,
+}
+
+impl DestinationNames {
+    async fn resolve(&mut self, game_dir: &Path, relative: &Path) -> Result<PathBuf> {
+        let mut resolved = PathBuf::new();
+        let mut components = relative.iter().peekable();
+        while let Some(component) = components.next() {
+            let names = match self.directories.entry(resolved.clone()) {
+                Entry::Occupied(slot) => slot.into_mut(),
+                Entry::Vacant(slot) => {
+                    let dir = game_dir.join(&resolved);
+                    ensure!(
+                        tokio::fs::symlink_metadata(&dir).await?.is_dir(),
+                        "cannot deploy through a symlink or non-file: {}",
+                        dir.display()
+                    );
+                    let mut entries = tokio::fs::read_dir(&dir).await?;
+                    let mut names = HashMap::new();
+                    while let Some(entry) = entries.next_entry().await? {
+                        let name = entry.file_name();
+                        names
+                            .entry(windows_key(Path::new(&name)))
+                            .and_modify(|previous| *previous = None)
+                            .or_insert(Some(name));
+                    }
+                    slot.insert(names)
+                }
+            };
+            let key = windows_key(Path::new(component));
+            match names.get(&key) {
+                Some(Some(name)) => resolved.push(name),
+                Some(None) => bail!(
+                    "ambiguous casing at Wabbajack destination {}",
+                    resolved.join(component).display()
+                ),
+                None => {
+                    names.insert(key, Some(component.to_owned()));
+                    resolved.push(component);
+                    if components.peek().is_some() {
+                        self.directories.insert(resolved.clone(), HashMap::new());
+                    }
+                }
+            }
+        }
+        Ok(resolved)
+    }
 }
 
 async fn deployable_files(staging: &Path) -> Result<Vec<DeployableFile>> {

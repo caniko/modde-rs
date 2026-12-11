@@ -142,7 +142,7 @@ async fn tracked_update_prunes_only_unchanged_owned_files() {
 
     // A conflicting new staged file must not overwrite an unowned DLL or
     // trigger cleanup of any previous files.
-    let collision = new.join("mods/Example/dxgi.dll");
+    let collision = new.join("mods/Example/DXGI.DLL");
     std::fs::write(&collision, b"collision").unwrap();
     let err = deploy_mo2_to_game_tracked(&new, &game, &new_package, &inventory_path)
         .await
@@ -208,6 +208,68 @@ async fn tracked_update_prunes_only_unchanged_owned_files() {
     .unwrap();
     assert!(drift.tracked);
     assert_eq!((drift.modified, drift.missing, drift.unowned), (1, 1, 3));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn tracked_deployment_reuses_live_casing_and_rejects_ambiguous_names() {
+    let temp = tempfile::tempdir().unwrap();
+    let staging = temp.path().join("staging");
+    let game = temp.path().join("game");
+    let mod_root = staging.join("mods/Example");
+    for path in [
+        "data/textures/patch.dds",
+        "Data/Fresh/a.txt",
+        "data/fresh/b.txt",
+    ] {
+        let source = mod_root.join(path);
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(source, path).unwrap();
+    }
+    let textures = game.join("Data/Textures");
+    std::fs::create_dir_all(&textures).unwrap();
+    std::fs::write(textures.join("base.dds"), b"vanilla").unwrap();
+    let inventory_path = deployment_inventory_path(temp.path(), &game.canonicalize().unwrap());
+    let package = test_package('a');
+    let inventory = deploy_mo2_to_game_tracked(&staging, &game, &package, &inventory_path)
+        .await
+        .unwrap();
+    for path in [
+        "Data/Textures/patch.dds",
+        "Data/Fresh/a.txt",
+        "Data/Fresh/b.txt",
+    ] {
+        assert!(game.join(path).is_file(), "{path}");
+        assert!(inventory.files.contains_key(Path::new(path)), "{path}");
+    }
+    assert!(!game.join("data").exists());
+    assert!(!game.join("Data/fresh").exists());
+    assert_eq!(
+        std::fs::read(textures.join("base.dds")).unwrap(),
+        b"vanilla"
+    );
+
+    for ambiguous in [textures.join("PATCH.DDS"), game.join("data")] {
+        if ambiguous.ends_with("data") {
+            std::fs::create_dir(&ambiguous).unwrap();
+        } else {
+            std::fs::write(&ambiguous, b"foreign").unwrap();
+        }
+        let error = deploy_mo2_to_game_tracked(&staging, &game, &package, &inventory_path)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("ambiguous casing"), "{error}");
+        assert_eq!(
+            std::fs::read(textures.join("patch.dds")).unwrap(),
+            b"data/textures/patch.dds"
+        );
+        if ambiguous.is_dir() {
+            std::fs::remove_dir(&ambiguous).unwrap();
+        } else {
+            assert_eq!(std::fs::read(&ambiguous).unwrap(), b"foreign");
+            std::fs::remove_file(&ambiguous).unwrap();
+        }
+    }
 }
 
 #[cfg(unix)]
