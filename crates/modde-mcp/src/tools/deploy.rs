@@ -1373,6 +1373,123 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn verify_reports_missing_and_retargeted_live_links_even_when_staging_matches() {
+        for (game_id, paths, projected) in [
+            (
+                "baldurs-gate3",
+                ["layer/First.pak", "Second.pak"],
+                ["LAYER/First.pak", "Second.pak"],
+            ),
+            (
+                "cyberpunk2077",
+                ["First/a.txt", "Second/b.txt"],
+                ["First", "Second"],
+            ),
+            (
+                "witcher3",
+                ["dlc/First/a.txt", "mods/Second/b.txt"],
+                ["dlc/First/a.txt", "mods/Second/b.txt"],
+            ),
+            (
+                "death-stranding-dc",
+                ["__dll_overlay__/xinput1_3.dll", "second.stream"],
+                ["xinput1_3.dll", "second.stream"],
+            ),
+        ] {
+            let Some(plugin) = modde_games::resolve_game_plugin(game_id) else {
+                continue;
+            };
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().canonicalize().unwrap();
+            let install = root.join("game");
+            let prefix = root.join("prefix");
+            let target = plugin.mod_root_at(&install, Some(&prefix)).unwrap();
+            std::fs::create_dir(&install).unwrap();
+            let server = ModdeMcpServer::with_settings(
+                modde_core::settings::AppSettings::default(),
+                root.join("db.sqlite"),
+            )
+            .await
+            .unwrap();
+            let state = &server.state;
+            let profile =
+                super::super::profiles::new_profile(state, "fixture".into(), GameId::from(game_id))
+                    .unwrap();
+            state.profiles.create(&profile).await.unwrap();
+            for path in paths {
+                let source = profile.overrides.join(path);
+                std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+                std::fs::write(source, path).unwrap();
+            }
+            if game_id == "baldurs-gate3" {
+                std::fs::create_dir_all(target.join("LAYER")).unwrap();
+            }
+            let first = if matches!(game_id, "witcher3" | "death-stranding-dc") {
+                &install
+            } else {
+                &target
+            }
+            .join(projected[0]);
+            let second = if game_id == "witcher3" {
+                &install
+            } else {
+                &target
+            }
+            .join(projected[1]);
+            let run = async |action| {
+                deploy(
+                    state,
+                    DeployInput {
+                        action,
+                        game_id: Some(game_id.into()),
+                        profile: Some(profile.name.clone()),
+                        game_dir: Some(install.clone()),
+                        prefix: Some(prefix.clone()),
+                        dry_run: false,
+                    },
+                )
+                .await
+                .unwrap()
+            };
+
+            run(Action::Deploy).await;
+            let intact = run(Action::Verify).await;
+            assert_eq!(intact["live_matches"], true, "{game_id}: {intact}");
+            assert!(first.is_symlink() && second.is_symlink());
+
+            let wrong_source = std::fs::read_link(&second).unwrap();
+            let stray = target.join("stray").join(second.file_name().unwrap());
+            std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
+            modde_core::fs::symlink(&wrong_source, &stray).unwrap();
+            std::fs::remove_file(&first).unwrap();
+            std::fs::remove_file(&second).unwrap();
+            modde_core::fs::symlink(&wrong_source, &first).unwrap();
+            let drift = run(Action::Verify).await;
+            assert_eq!(drift["staging_matches"], true);
+            assert_eq!(drift["live_matches"], false);
+            let missing_first = if game_id == "baldurs-gate3" {
+                target.join(paths[0])
+            } else {
+                first.clone()
+            };
+            let mut missing = [missing_first, second.clone()];
+            missing.sort_unstable();
+            assert_eq!(drift["missing_live_links"], json!(missing), "{game_id}");
+            assert_eq!(drift["unexpected_live_links"], json!([stray]));
+            assert_eq!(std::fs::read_link(&first).unwrap(), wrong_source);
+
+            std::fs::remove_file(&first).unwrap();
+            run(Action::Deploy).await;
+            run(Action::Purge).await;
+            let purged = run(Action::Verify).await;
+            assert_eq!(purged["staging_matches"], true);
+            assert_eq!(purged["live_matches"], false);
+            assert_eq!(purged["missing_live_links"], json!(missing));
+            assert_eq!(purged["unexpected_live_links"], json!([]));
+        }
+    }
+
+    #[tokio::test]
     async fn wabbajack_deploy_refreshes_generated_state_in_the_selected_prefix() {
         if modde_games::resolve_game_plugin("baldurs-gate3").is_none() {
             return;
