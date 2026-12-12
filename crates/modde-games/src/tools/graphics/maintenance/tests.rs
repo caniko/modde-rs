@@ -59,10 +59,8 @@ fn repair_requires_verified_objects_and_never_replaces_external_changes() {
     let shade = dir.join("ReShade64.dll");
     let proxy = dir.join("dxgi.dll");
     let run = |apply| {
-        drift(
-            dir,
-            dir,
-            &state,
+        repair_missing(
+            drift(dir, dir, &state)?,
             |tool| apply && tool == "reshade",
             &mut Dashboard::default(),
         )

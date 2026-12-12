@@ -45,6 +45,18 @@ pub struct Dashboard {
     pub rollback: BTreeSet<String>,
 }
 
+impl Dashboard {
+    fn block_on_drift(mut self, mode: Mode, error: &anyhow::Error) -> Self {
+        self.warnings.push(error.to_string());
+        self.launch_blocked = true;
+        if mode == Mode::Launch {
+            self.versions.clear();
+        }
+        self.rollback.clear();
+        self
+    }
+}
+
 pub fn library_id(game: &LibraryGame) -> Option<&str> {
     if let Some(id) = game.game_id.as_deref() {
         return Some(id);
@@ -127,15 +139,15 @@ impl Check {
     }
 }
 
-// Only repair absent files from verified objects. A replacement could be a game
-// update or a manual mod: never overwrite it, even if its name looks familiar.
-fn drift(
-    root: &Path,
-    dir: &Path,
-    state: &State,
-    repair: impl Fn(&str) -> bool,
-    report: &mut Dashboard,
-) -> Result<()> {
+struct Missing<'a> {
+    source: PathBuf,
+    dest: PathBuf,
+    digest: &'a str,
+    tool: &'a str,
+}
+
+// Verify the installed stack even when a preset or compatibility rule forbids updates.
+fn drift<'a>(root: &Path, dir: &Path, state: &'a State) -> Result<Vec<Missing<'a>>> {
     let mut missing = Vec::new();
     for (rel, owned) in state
         .files
@@ -151,6 +163,11 @@ fn drift(
                 rel.display()
             );
         } else {
+            ensure!(
+                state.preset.is_none(),
+                "{} is missing from the active graphics preset",
+                rel.display()
+            );
             let source = super::verified_object(dir, &owned.installed)
                 .with_context(|| format!("Cannot verify backup for {}", rel.display()))?;
             let tool = if state.loader.contains_key(rel) {
@@ -158,24 +175,39 @@ fn drift(
             } else {
                 &owned.tool
             };
-            missing.push((source, dest, &owned.installed, repair(tool)));
+            missing.push(Missing {
+                source,
+                dest,
+                digest: &owned.installed,
+                tool,
+            });
         }
     }
-    for (source, dest, digest, repair) in missing {
-        if repair {
+    Ok(missing)
+}
+
+// Only repair absent files from verified objects. Never overwrite external changes.
+fn repair_missing(
+    missing: Vec<Missing<'_>>,
+    repair: impl Fn(&str) -> bool,
+    report: &mut Dashboard,
+) -> Result<()> {
+    for file in missing {
+        let dest = &file.dest;
+        if repair(file.tool) {
             let parent = dest.parent().context("missing graphics directory")?;
             ensure!(
                 parent.is_dir(),
                 "game directory moved; recheck compatibility"
             );
             let temp = tempfile::NamedTempFile::new_in(parent)?;
-            fs::copy(&source, temp.path())?;
+            fs::copy(file.source, temp.path())?;
             ensure!(
-                hash(temp.path())? == *digest,
+                hash(temp.path())? == file.digest,
                 "backup changed during repair"
             );
             temp.as_file().sync_all()?;
-            temp.persist_noclobber(&dest)?;
+            temp.persist_noclobber(dest)?;
             report
                 .recommendations
                 .push(format!("Restored {}", dest.display()));
@@ -387,6 +419,10 @@ async fn maintain_installation(
             report.versions.insert("renodx".into(), label);
         }
     }
+    let missing = match drift(&root, &dir, &state) {
+        Ok(missing) => missing,
+        Err(error) => return Ok(report.block_on_drift(mode, &error)),
+    };
     if state.preset.is_some() {
         report
             .warnings
@@ -436,10 +472,8 @@ async fn maintain_installation(
     let mut check = Check::capture(exe, &report.display, &state)?;
     let stamp = dir.join("maintenance.json");
     let due = check.due(&stamp, &mut report);
-    if let Err(error) = drift(
-        &root,
-        &dir,
-        &state,
+    if let Err(error) = repair_missing(
+        missing,
         |tool| {
             write
                 && match tool {
@@ -450,13 +484,7 @@ async fn maintain_installation(
         },
         &mut report,
     ) {
-        report.warnings.push(error.to_string());
-        report.launch_blocked = true;
-        if mode == Mode::Launch {
-            report.versions.clear();
-        }
-        report.rollback.clear();
-        return Ok(report);
+        return Ok(report.block_on_drift(mode, &error));
     }
     drop(guard);
     let outdated = auto_opti

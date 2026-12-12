@@ -143,6 +143,48 @@ async fn adoption_keeps_originals_and_cannot_claim_a_reshade_proxy() {
     all(target_os = "windows", feature = "windows-integrations")
 ))]
 #[tokio::test]
+async fn active_preset_verifies_the_live_proxy_without_repairing_or_upgrading_it() {
+    use super::maintenance::{Mode, maintain};
+
+    let game = tempfile::tempdir().unwrap();
+    let src = tempfile::tempdir().unwrap();
+    let root = game.path();
+    let db = ModdeDb::open_memory().await.unwrap();
+    let context = super::ToolGameContext::from_parts("unknown", "Fixture", Some(root.into()), None);
+    super::apply_preset(&db, root, &context, vec![source(src.path())], false)
+        .await
+        .unwrap();
+    let check = |mode| maintain(&db, "unknown", root, mode);
+    let proxy = root.join("dxgi.dll");
+    let intact = check(Mode::Launch).await.unwrap();
+    assert!(!intact.launch_blocked);
+    assert!(intact.versions.contains_key("reshade"));
+    assert!(intact.rollback.is_empty());
+
+    fs::write(&proxy, b"external").unwrap();
+    for mode in [Mode::Inspect, Mode::Preview, Mode::Apply, Mode::Launch] {
+        let report = check(mode).await.unwrap();
+        assert!(report.launch_blocked);
+        assert!(report.warnings.iter().any(|w| w.contains("dxgi.dll")));
+        assert!(report.rollback.is_empty());
+        if mode == Mode::Launch {
+            assert!(report.versions.is_empty());
+        }
+        assert_eq!(fs::read(&proxy).unwrap(), b"external");
+    }
+    fs::remove_file(&proxy).unwrap();
+    assert!(check(Mode::Launch).await.unwrap().launch_blocked);
+    assert!(!proxy.exists());
+    fs::write(&proxy, b"new proxy").unwrap();
+    assert!(!check(Mode::Launch).await.unwrap().launch_blocked);
+    fs::remove_dir_all(storage(root).unwrap()).unwrap();
+}
+
+#[cfg(any(
+    all(target_os = "linux", feature = "linux-integrations"),
+    all(target_os = "windows", feature = "windows-integrations")
+))]
+#[tokio::test]
 async fn preset_reserves_the_previous_proxy_until_undo() {
     let game = tempfile::tempdir().unwrap();
     let src = tempfile::tempdir().unwrap();
