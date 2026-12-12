@@ -204,7 +204,10 @@ async fn graphics_batch_rolls_back_settings_history_and_files_on_conflict() {
             .len(),
         1
     );
-    assert!(db.load_all_applied_files(&game).await.unwrap().is_empty());
+    assert_eq!(
+        db.load_all_applied_files(&game).await.unwrap(),
+        Vec::<String>::new()
+    );
     assert!(db.graphics_receipt("root").await.unwrap().is_none());
 }
 
