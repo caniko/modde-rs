@@ -8,12 +8,9 @@ use zip::ZipArchive;
 
 use crate::tools::{ToolConfig, ToolReleaseAsset, ToolReleaseSummary};
 
-// The homepage publishes both versioned setup links. GitHub hosts source tags,
-// not the stable setup binaries. https://reshade.me/#download
 const ORIGIN: &str = "https://reshade.me";
 const DOWNLOADS: &str = "/downloads/";
 const PREFIX: &str = "ReShade_Setup_";
-const MAX_PAGE: usize = 1024 * 1024;
 const MAX_SETUP: usize = 32 * 1024 * 1024;
 const MAX_DLL: usize = 16 * 1024 * 1024;
 const DLLS: [(&str, u16, u16); 2] = [
@@ -21,25 +18,44 @@ const DLLS: [(&str, u16, u16); 2] = [
     ("ReShade64.dll", 0x8664, 0x020b),
 ];
 
-pub(super) async fn list() -> Result<Vec<ToolReleaseSummary>> {
-    let body = fetch(&format!("{ORIGIN}/"), MAX_PAGE).await?;
-    catalog(std::str::from_utf8(&body).context("ReShade homepage is not UTF-8")?)
+// Newest first. Update these pins in a signed commit, independently of the
+// download origin. Cross-check both installers before deriving the DLL hashes:
+// https://github.com/ScoopInstaller/Extras/blob/76d3238a0216b7080b9c7006ada1e2a0ef941e59/bucket/reshade.json
+// https://github.com/ScoopInstaller/Versions/blob/8d67b409c01e61768f258f345de85a1e05bf9789/bucket/reshade-addons.json
+struct Build<'a> {
+    setup: &'a str,
+    dll32: &'a str,
+    dll64: &'a str,
 }
 
-fn version(tag: &str) -> Option<[u16; 3]> {
-    let mut parts = tag.split('.');
-    let mut version = [0; 3];
-    for number in &mut version {
-        let part = parts.next()?;
-        if part.is_empty()
-            || (part.starts_with('0') && part.len() > 1)
-            || !part.bytes().all(|b| b.is_ascii_digit())
-        {
-            return None;
+struct Release {
+    tag: &'static str,
+    standard: Build<'static>,
+    addon: Build<'static>,
+}
+
+const RELEASES: &[Release] = &[Release {
+    tag: "6.8.0",
+    standard: Build {
+        setup: "207aea16205fbf952bc8fe1879966672454cf04002e7ad34237c7990a5b3c0b4",
+        dll32: "538998f66c0197adcdeadfe8e5ea19dd6ca3253e40399476d291f385ce518b88",
+        dll64: "b2945c29e7095491a901746b400e58db9b1592ab092bacf2a888ce37f02d08da",
+    },
+    addon: Build {
+        setup: "afe4c8f13048306307983b8b3d41d5bf00a86820440b0e57dea10950e1176445",
+        dll32: "da430e0a9c6eecefa0d1b27d05e16c426fb5d04e808b194d914eaac4b31bc0f8",
+        dll64: "0cee63f9c9f13f3ac909c5b4903f4dbb4b719a7ab3b4f13b0deaf83c814b94f7",
+    },
+}];
+
+impl<'a> Build<'a> {
+    fn dll(&self, arch: &str) -> Result<&'a str> {
+        match arch {
+            "32" => Ok(self.dll32),
+            "64" => Ok(self.dll64),
+            _ => anyhow::bail!("unknown ReShade architecture: {arch}"),
         }
-        *number = part.parse().ok()?;
     }
-    parts.next().is_none().then_some(version)
 }
 
 fn asset_name(tag: &str, addon: bool) -> String {
@@ -51,68 +67,47 @@ fn asset_url(asset: &str) -> String {
     format!("{ORIGIN}{DOWNLOADS}{asset}")
 }
 
-fn catalog(page: &str) -> Result<Vec<ToolReleaseSummary>> {
-    let mut versions = std::collections::BTreeMap::new();
-    for (href, _) in page
-        .split("href=\"")
-        .skip(1)
-        .filter_map(|s| s.split_once('"'))
-    {
-        let path = href.strip_prefix(ORIGIN).unwrap_or(href);
-        let Some(stem) = path
-            .strip_prefix(DOWNLOADS)
-            .and_then(|name| name.strip_prefix(PREFIX))
-            .and_then(|name| name.strip_suffix(".exe"))
-        else {
-            continue;
-        };
-        let (tag, addon) = stem
-            .strip_suffix("_Addon")
-            .map_or((stem, false), |tag| (tag, true));
-        if let Some(key) = version(tag) {
-            let (_, variants) = versions.entry(key).or_insert((tag, [false; 2]));
-            variants[usize::from(addon)] = true;
-        }
-    }
-    let releases: Vec<_> = versions
-        .into_values()
-        .rev()
-        .filter(|(_, variants)| *variants == [true, true])
-        .map(|(tag, _)| ToolReleaseSummary {
-            tag: tag.to_owned(),
-            name: Some(format!("ReShade {tag}")),
-            published_at: None,
-            assets: [false, true]
-                .into_iter()
-                .map(|addon| {
-                    let name = asset_name(tag, addon);
-                    ToolReleaseAsset {
-                        download_url: asset_url(&name),
-                        name,
-                        size: 0,
-                    }
-                })
-                .collect(),
+pub(super) fn list() -> Vec<ToolReleaseSummary> {
+    RELEASES
+        .iter()
+        .map(|release| {
+            let tag = release.tag;
+            ToolReleaseSummary {
+                tag: tag.to_owned(),
+                name: Some(format!("ReShade {tag}")),
+                published_at: None,
+                assets: [false, true]
+                    .into_iter()
+                    .map(|addon| {
+                        let name = asset_name(tag, addon);
+                        ToolReleaseAsset {
+                            download_url: asset_url(&name),
+                            name,
+                            size: 0,
+                        }
+                    })
+                    .collect(),
+            }
         })
-        .collect();
-    ensure!(
-        !releases.is_empty(),
-        "ReShade homepage did not publish a matching pair of versioned setup links"
-    );
-    Ok(releases)
+        .collect()
 }
 
-fn validate_selection(tag: &str, asset: &str) -> Result<()> {
-    ensure!(
-        version(tag).is_some(),
-        "ReShade requires an explicit version tag (for example 6.8.0)"
-    );
+fn validate_selection(tag: &str, asset: &str) -> Result<&'static Build<'static>> {
+    let release = RELEASES.iter().find(|r| r.tag == tag).with_context(|| {
+        format!(
+            "No trusted ReShade hashes for {tag}; update modde or explicitly select a local build"
+        )
+    })?;
     let addon = asset == asset_name(tag, true);
     ensure!(
         addon || asset == asset_name(tag, false),
         "invalid ReShade setup asset for version {tag}: {asset}"
     );
-    Ok(())
+    Ok(if addon {
+        &release.addon
+    } else {
+        &release.standard
+    })
 }
 
 pub(super) fn managed(config: &ToolConfig) -> bool {
@@ -123,9 +118,32 @@ pub(super) fn managed(config: &ToolConfig) -> bool {
 
 pub(super) fn supports_renodx(config: &ToolConfig) -> bool {
     config.get_str("release_tag").is_some_and(|tag| {
-        version(tag).is_some_and(|v| v >= [6, 8, 0])
+        RELEASES.iter().any(|r| r.tag == tag)
             && config.get_str("release_asset") == Some(asset_name(tag, true).as_str())
     })
+}
+
+pub(in crate::tools) fn proxy_digest(
+    config: &ToolConfig,
+    path: &Path,
+) -> Result<Option<&'static str>> {
+    if !managed(config)
+        || !path.file_name().is_some_and(|name| {
+            name.eq_ignore_ascii_case(config.get_str("dll_name").unwrap_or("dxgi.dll"))
+        })
+    {
+        return Ok(None);
+    }
+    let tag = config
+        .get_str("release_tag")
+        .context("missing ReShade release tag")?;
+    let asset = config
+        .get_str("release_asset")
+        .context("missing ReShade release asset")?;
+    let build = validate_selection(tag, asset)?;
+    Ok(Some(
+        build.dll(config.get_str("architecture").unwrap_or("64"))?,
+    ))
 }
 
 pub(super) async fn install(
@@ -134,7 +152,7 @@ pub(super) async fn install(
     asset: &str,
     path: Option<PathBuf>,
 ) -> Result<ToolConfig> {
-    validate_selection(tag, asset)?;
+    let build = validate_selection(tag, asset)?;
     let root = modde_core::paths::modde_data_dir()
         .join("tools")
         .join("reshade");
@@ -143,18 +161,18 @@ pub(super) async fn install(
         let parent = root.join("local").join(asset);
         tokio::task::spawn_blocking(move || {
             let bytes = read_bounded_file(&path, MAX_SETUP)?;
-            let dest = parent.join(modde_core::hash::sha256_hex(&bytes));
-            cache_setup(&dest, &bytes)?;
+            let dest = parent.join(build.setup);
+            cache_setup(&dest, &bytes, build)?;
             Ok::<_, anyhow::Error>(dest)
         })
         .await??
     } else {
         let dest = root.join("official").join(asset);
         let cached = dest.clone();
-        if !tokio::task::spawn_blocking(move || cached_setup(&cached)).await?? {
+        if !tokio::task::spawn_blocking(move || cached_setup(&cached, build)).await?? {
             let bytes = fetch(&asset_url(asset), MAX_SETUP).await?;
             let target = dest.clone();
-            tokio::task::spawn_blocking(move || cache_setup(&target, &bytes)).await??;
+            tokio::task::spawn_blocking(move || cache_setup(&target, &bytes, build)).await??;
         }
         dest
     };
@@ -234,27 +252,35 @@ fn read_bounded(input: impl Read, limit: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn cached_setup(dest: &Path) -> Result<bool> {
+fn cached_setup(dest: &Path, build: &Build<'_>) -> Result<bool> {
     if !dest.try_exists()? {
         return Ok(false);
     }
-    for (name, machine, magic) in DLLS {
+    for ((name, machine, magic), expected) in DLLS.into_iter().zip([build.dll32, build.dll64]) {
         let path = dest.join(name);
         let bytes = read_bounded_file(&path, MAX_DLL)?;
+        ensure!(
+            modde_core::hash::sha256_hex(&bytes) == expected,
+            "ReShade SHA-256 mismatch for cached {name}"
+        );
         validate_dll(&bytes, machine, magic)
             .with_context(|| format!("invalid cached {}", path.display()))?;
     }
     Ok(true)
 }
 
-fn cache_setup(dest: &Path, bytes: &[u8]) -> Result<()> {
-    if cached_setup(dest)? {
+fn cache_setup(dest: &Path, bytes: &[u8], build: &Build<'_>) -> Result<()> {
+    ensure!(
+        modde_core::hash::sha256_hex(bytes) == build.setup,
+        "ReShade installer SHA-256 mismatch"
+    );
+    if cached_setup(dest, build)? {
         return Ok(());
     }
     let parent = dest.parent().context("ReShade cache path has no parent")?;
     std::fs::create_dir_all(parent)?;
     let stage = tempfile::tempdir_in(parent)?;
-    extract_setup(bytes, stage.path())?;
+    extract_setup(bytes, stage.path(), build)?;
     match std::fs::rename(stage.path(), dest) {
         Ok(()) => Ok(()),
         // A concurrent install can publish the same fully validated pair first.
@@ -262,7 +288,7 @@ fn cache_setup(dest: &Path, bytes: &[u8]) -> Result<()> {
             if matches!(
                 error.kind(),
                 std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::DirectoryNotEmpty
-            ) && cached_setup(dest)? =>
+            ) && cached_setup(dest, build)? =>
         {
             Ok(())
         }
@@ -272,14 +298,14 @@ fn cache_setup(dest: &Path, bytes: &[u8]) -> Result<()> {
     }
 }
 
-fn extract_setup(bytes: &[u8], dest: &Path) -> Result<()> {
+fn extract_setup(bytes: &[u8], dest: &Path, build: &Build<'_>) -> Result<()> {
     let (payload, entries) = zip_payload(bytes).context("unsupported ReShade setup archive")?;
     let mut zip = ZipArchive::new(Cursor::new(payload)).context("read ReShade setup ZIP")?;
     ensure!(
         zip.len() == entries,
         "ReShade archive has duplicate entries"
     );
-    for (name, machine, magic) in DLLS {
+    for ((name, machine, magic), expected) in DLLS.into_iter().zip([build.dll32, build.dll64]) {
         let entry = zip
             .by_name(name)
             .with_context(|| format!("ReShade setup is missing {name}"))?;
@@ -292,6 +318,10 @@ fn extract_setup(bytes: &[u8], dest: &Path) -> Result<()> {
         ensure!(
             dll.len() as u64 == declared_size,
             "ReShade archive entry has incorrect size: {name}"
+        );
+        ensure!(
+            modde_core::hash::sha256_hex(&dll) == expected,
+            "ReShade SHA-256 mismatch for extracted {name}"
         );
         validate_dll(&dll, machine, magic)
             .with_context(|| format!("invalid {name} in ReShade setup"))?;
@@ -427,26 +457,15 @@ mod tests {
     }
 
     #[test]
-    fn catalog_pairs_variants_and_rejects_foreign_links() {
-        let releases = catalog(
-            r#"
-            <a href="/downloads/ReShade_Setup_6.9.0.exe">
-            <a href="https://reshade.me/downloads/ReShade_Setup_6.9.0_Addon.exe">
-            <a href="/downloads/ReShade_Setup_6.10.0.exe">
-            <a href="/downloads/ReShade_Setup_6.10.0_Addon.exe">
-            <a href="/downloads/ReShade_Setup_7.0.0.exe">
-            <a href="https://reshade.me.evil.invalid/downloads/ReShade_Setup_7.0.0_Addon.exe">
-        "#,
-        )
-        .unwrap();
-        assert_eq!(
-            releases.iter().map(|r| r.tag.as_str()).collect::<Vec<_>>(),
-            ["6.10.0", "6.9.0"]
-        );
-        assert_eq!(
-            releases[0].assets[1].download_url,
-            "https://reshade.me/downloads/ReShade_Setup_6.10.0_Addon.exe"
-        );
+    fn valid_pe_headers_and_a_certificate_table_do_not_authenticate_a_setup() {
+        let root = tempfile::tempdir().unwrap();
+        let dest = root.path().join("cache");
+        let bytes = setup(false);
+        for variant in [&RELEASES[0].standard, &RELEASES[0].addon] {
+            let error = cache_setup(&dest, &bytes, variant).unwrap_err();
+            assert!(error.to_string().contains("installer SHA-256 mismatch"));
+            assert!(!dest.exists());
+        }
     }
 
     #[test]
@@ -454,15 +473,43 @@ mod tests {
         assert!(validate_selection("latest", "ReShade_Setup_6.8.0.exe").is_err());
         assert!(validate_selection("6.8.0", "../ReShade_Setup_6.8.0.exe").is_err());
         assert!(validate_selection("6.8.0", "ReShade_Setup_6.8.1.exe").is_err());
+        assert!(validate_selection("99.0.0", "ReShade_Setup_99.0.0.exe").is_err());
     }
 
     #[test]
-    fn imports_only_matching_dlls_from_signed_setup_and_publishes_atomically() {
+    fn authenticates_extraction_and_rechecks_cached_dlls_even_when_the_pe_is_valid() {
         let root = tempfile::tempdir().unwrap();
         let dest = root.path().join("cache");
-        assert!(cache_setup(&dest, &setup(true)).is_err());
+        let bytes = setup(false);
+        let [dll32, dll64] = DLLS
+            .map(|(_, machine, magic)| modde_core::hash::sha256_hex(&pe(machine, magic, 0x2002)));
+        let setup_hash = modde_core::hash::sha256_hex(&bytes);
+        let fixture = Build {
+            setup: &setup_hash,
+            dll32: &dll32,
+            dll64: &dll64,
+        };
+        let bad = Build {
+            dll64: &dll32,
+            ..fixture
+        };
+        assert!(cache_setup(&dest, &bytes, &bad).is_err());
         assert!(!dest.exists());
-        cache_setup(&dest, &setup(false)).unwrap();
+        let swapped = setup(true);
+        let swapped_hash = modde_core::hash::sha256_hex(&swapped);
+        assert!(
+            cache_setup(
+                &dest,
+                &swapped,
+                &Build {
+                    setup: &swapped_hash,
+                    ..fixture
+                }
+            )
+            .is_err()
+        );
+        assert!(!dest.exists());
+        cache_setup(&dest, &bytes, &fixture).unwrap();
         for (name, machine, magic) in DLLS {
             assert_eq!(
                 std::fs::read(dest.join(name)).unwrap(),
@@ -470,6 +517,16 @@ mod tests {
             );
         }
         assert!(!root.path().join("ReShade.ini").exists());
+        let mut modified = pe(0x8664, 0x020b, 0x2002);
+        modified.push(1);
+        std::fs::write(dest.join("ReShade64.dll"), modified).unwrap();
+        assert!(
+            cached_setup(&dest, &fixture)
+                .unwrap_err()
+                .to_string()
+                .contains("SHA-256 mismatch")
+        );
+        assert!(cache_setup(&dest, &bytes, &fixture).is_err());
     }
 
     #[test]

@@ -10,6 +10,7 @@ use anyhow::{Context, Result, ensure};
 use smallvec::{SmallVec, smallvec};
 
 mod releases;
+pub(super) use releases::proxy_digest;
 
 pub(super) const SIDELOAD: &str = "ReShade64.dll";
 
@@ -97,7 +98,7 @@ impl GameTool for ReShade {
     }
 
     fn list_releases(&self) -> super::ToolReleaseListFuture<'_> {
-        Box::pin(releases::list())
+        Box::pin(async { Ok(releases::list()) })
     }
 
     fn installable_release_assets(&self, release: &super::ToolReleaseSummary) -> Vec<String> {
@@ -176,7 +177,18 @@ impl GameTool for ReShade {
         };
         for (src, rel) in inputs {
             let dest = super::graphics::destination(game_dir, &rel)?;
-            preview.record_file(rel, !super::graphics::same_file_contents(&src, &dest)?);
+            if let Some(expected) = proxy_digest(config, &rel)? {
+                if super::graphics::hash(&src)? != expected {
+                    preview
+                        .missing_inputs
+                        .push("ReShade proxy SHA-256 mismatch".into());
+                    return Ok(preview);
+                }
+                let changed = !dest.try_exists()? || super::graphics::hash(&dest)? != expected;
+                preview.record_file(rel, changed);
+            } else {
+                preview.record_file(rel, !super::graphics::same_file_contents(&src, &dest)?);
+            }
         }
         super::graphics::check_preview(self.tool_id(), game_dir, &mut preview)?;
         if config.get_str("dll_name") == Some(SIDELOAD) {

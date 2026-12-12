@@ -115,7 +115,7 @@ fn pe(machine: u16, dll: bool) -> [u8; 128] {
 }
 
 #[tokio::test]
-async fn launch_repairs_side_loaded_reshade_without_masking_ini_drift_or_undoing_rollback() {
+async fn launch_rejects_untrusted_legacy_proxy_without_masking_ini_drift_or_undoing_rollback() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let dir = root.join("bin/x64_dx12");
@@ -158,19 +158,14 @@ async fn launch_repairs_side_loaded_reshade_without_masking_ini_drift_or_undoing
     configure_reshade(&db, &root, &context, &mut config)
         .await
         .unwrap();
-    for key in ["source_dir", "_managed_source", "managed_install_root"] {
-        config.set(key, json!(root));
-    }
-    for key in ["release_tag", "_auto_release"] {
-        config.set(key, json!("6.8.0"));
-    }
+    config.set("source_dir", json!(root));
     apply_tool(
         &db,
         &key,
         &root,
         Some(&context),
         &mut config,
-        "graphics:auto",
+        "setup",
         |_, _| Ok(()),
     )
     .await
@@ -192,6 +187,28 @@ async fn launch_repairs_side_loaded_reshade_without_masking_ini_drift_or_undoing
             .unchanged_files
             .contains(&PathBuf::from("bin/x64_dx12/ReShade64.dll"))
     );
+    // Simulate an existing pre-pin managed installation of this local fixture.
+    config.set("_managed_source", json!(root));
+    config.set("managed_install_root", json!(root));
+    config.set("release_asset", json!("ReShade_Setup_6.8.0.exe"));
+    for key in ["release_tag", "_auto_release"] {
+        config.set(key, json!("6.8.0"));
+    }
+    db.save_tool_config(&key, "reshade", true, &config.settings.to_string())
+        .await
+        .unwrap();
+    let error = apply_tool(
+        &db,
+        &key,
+        &root,
+        Some(&context),
+        &mut config,
+        "graphics:auto",
+        |_, _| Ok(()),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("SHA-256 mismatch"));
     fs::remove_file(&proxy).unwrap();
     let launch = || {
         maintain_installation(
@@ -204,8 +221,19 @@ async fn launch_repairs_side_loaded_reshade_without_masking_ini_drift_or_undoing
         )
     };
     let report = launch().await.unwrap();
-    assert!(report.rollback.contains("reshade"));
-    assert_eq!(fs::read(&proxy).unwrap(), dll);
+    assert!(report.versions.is_empty());
+    assert!(!report.rollback.contains("reshade"));
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|s| s.contains("Untrusted ReShade"))
+    );
+    assert!(!proxy.exists());
+    fs::write(&proxy, dll).unwrap();
+    let blocked = launch().await.unwrap();
+    assert!(blocked.versions.is_empty());
+    assert!(blocked.rollback.contains("reshade"));
     let overlay = fs::read(&ini).unwrap();
     assert_ne!(overlay, original);
     let changed = || async {

@@ -231,7 +231,9 @@ modde tool apply reshade --game cyberpunk2077 --dry-run
 modde tool apply reshade --game cyberpunk2077
 ```
 
-`install-release` extracts the 32-bit and 64-bit DLLs without running the Windows installer. It selects the cache as `source_dir` and keeps an existing local folder as `settings_source_dir`. To update, select another version and apply again. For offline use, substitute `install-release-from-path` and append the path to the setup file. Only import trusted files: modde checks the DLL formats, not the publisher signature or the declared add-on variant.
+Modde lists only releases with trusted SHA-256 hashes bundled in this version of modde. It verifies the installer and both DLLs without running the installer. It checks cached DLLs again before use. If a release is missing, update modde or explicitly select a local build.
+
+`install-release` selects the cache as `source_dir` and keeps an existing local folder as `settings_source_dir`. For offline use, substitute `install-release-from-path` and append the setup file path. The same hashes apply to offline imports.
 
 ### Automatic setup
 

@@ -300,6 +300,33 @@ async fn maintain_installation(
         {
             report.rollback.insert(config.tool_id.clone());
         }
+        if config.tool_id == "reshade" && auto_shade {
+            for (path, file) in &state.files {
+                if file.tool != "reshade" {
+                    continue;
+                }
+                let reason = match crate::tools::reshade::proxy_digest(config, path) {
+                    Ok(None) => continue,
+                    Ok(Some(expected)) if expected == file.installed => continue,
+                    Ok(Some(_)) => "SHA-256 mismatch".to_owned(),
+                    Err(error) => error.to_string(),
+                };
+                // OptiScaler can load ReShade too. Don't supply either Wine override.
+                report.versions.clear();
+                report
+                    .warnings
+                    .push(format!("Untrusted ReShade proxy: {reason}"));
+                if let Err(error) = super::check_paths(&state, "reshade", &root, &[]) {
+                    report.rollback.remove("reshade");
+                    report.warnings.push(error.to_string());
+                } else {
+                    report
+                        .recommendations
+                        .push("Roll back ReShade before reinstalling".into());
+                }
+                return Ok(report);
+            }
+        }
         report
             .versions
             .insert(config.tool_id.clone(), version(config).into());

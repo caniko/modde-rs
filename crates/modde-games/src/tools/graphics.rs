@@ -426,6 +426,11 @@ impl<'a> Transaction<'a> {
             let dest = destination(self.root, path)?;
             let src = destination(stage.path(), path)?;
             let installed = hash(&src)?;
+            if tool == "reshade"
+                && let Some(expected) = reshade::proxy_digest(config, path)?
+            {
+                ensure!(installed == expected, "ReShade proxy SHA-256 mismatch");
+            }
             let original = if let Some(previous) = self.before.files.get(path) {
                 ensure!(
                     previous.tool == tool,
