@@ -66,7 +66,24 @@ pub fn restore_latest_optiscaler_backup(game_id: &str, game_dir: &Path) -> Resul
     let executable_dir = super::paths::game_executable_dir(game_id, game_dir)?;
     let backup = backup_for_executable(game_id, &executable_dir)
         .ok_or_else(|| anyhow::anyhow!("no OptiScaler backup for {}", executable_dir.display()))?;
-    restore_dir_contents(&backup, &executable_dir)?;
+    let prefix = executable_dir.strip_prefix(game_dir)?;
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(backup.join("modde-optiscaler-backup.json"))?)?;
+    let mut sources = Vec::new();
+    for file in manifest["files"]
+        .as_array()
+        .context("missing OptiScaler backup file list")?
+    {
+        let rel = Path::new(file["path"].as_str().context("missing backup path")?);
+        let src = crate::tools::graphics::destination(&backup, rel)?;
+        anyhow::ensure!(
+            file["hash"].as_str() == Some(file_hash_hex(&src)?.as_str()),
+            "invalid OptiScaler backup file: {}",
+            src.display()
+        );
+        sources.push((src, prefix.join(rel)));
+    }
+    crate::tools::graphics::restore_backup(game_dir, &sources)?;
     Ok(backup)
 }
 

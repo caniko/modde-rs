@@ -7,9 +7,7 @@ pub fn scan_optiscaler_install(
     managed_paths: &BTreeSet<String>,
 ) -> Result<OptiScalerInstallState> {
     let executable_dir = game_executable_dir(game_id, game_dir)?;
-    let executable_managed_paths =
-        managed_paths_for_executable_dir(game_dir, &executable_dir, managed_paths);
-    let mut state = scan_optiscaler_install_in_dir(&executable_dir, &executable_managed_paths)?;
+    let mut state = scan_in_installation(game_dir, &executable_dir, managed_paths)?;
     state.latest_backup = latest_optiscaler_backup(Some(game_id));
     Ok(state)
 }
@@ -36,6 +34,22 @@ pub fn scan_optiscaler_install_in_dir(
     executable_dir: &Path,
     managed_paths: &BTreeSet<String>,
 ) -> Result<OptiScalerInstallState> {
+    scan_in_installation(executable_dir, executable_dir, managed_paths)
+}
+
+pub(super) fn scan_in_installation(
+    game_dir: &Path,
+    executable_dir: &Path,
+    managed_paths: &BTreeSet<String>,
+) -> Result<OptiScalerInstallState> {
+    let relative_paths;
+    let managed_paths = if game_dir == executable_dir {
+        managed_paths
+    } else {
+        relative_paths = managed_paths_for_executable_dir(game_dir, executable_dir, managed_paths);
+        &relative_paths
+    };
+    let foreign = crate::tools::graphics::foreign_paths(game_dir, executable_dir, "optiscaler")?;
     let mut recognized_files = Vec::new();
     let mut proxy_dlls = Vec::new();
     let mut companion_files = Vec::new();
@@ -43,6 +57,9 @@ pub fn scan_optiscaler_install_in_dir(
     let config_path = ini.is_file().then_some(ini);
 
     for &name in OPTISCALER_PROXY_DLLS {
+        if foreign.contains(&name.to_ascii_lowercase()) {
+            continue;
+        }
         let path = modde_core::fs::case_match_path(executable_dir, Path::new(name))?;
         if path.is_file() && is_likely_optiscaler_proxy(&path) {
             proxy_dlls.push(name.to_string());
@@ -298,33 +315,6 @@ pub(super) fn copy_dir_recursive(
             std::fs::copy(&src_path, &dst_path)
                 .with_context(|| format!("failed to copy {}", dst_path.display()))?;
             out.push(relative_to_game(game_dir, &dst_path)?);
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn restore_dir_contents(src: &Path, dst: &Path) -> Result<()> {
-    for entry in std::fs::read_dir(src)
-        .with_context(|| format!("failed to read directory: {}", src.display()))?
-    {
-        let entry = entry?;
-        if matches!(
-            entry.file_name().to_str(),
-            Some("modde-optiscaler-backup.json" | "modde-optiscaler-settings.json")
-        ) {
-            continue;
-        }
-        let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
-        if src_path.is_dir() {
-            restore_dir_contents(&src_path, &dst_path)?;
-        } else if src_path.is_file() {
-            if let Some(parent) = dst_path.parent() {
-                std::fs::create_dir_all(parent)
-                    .with_context(|| format!("failed to create {}", parent.display()))?;
-            }
-            std::fs::copy(&src_path, &dst_path)
-                .with_context(|| format!("failed to copy {}", dst_path.display()))?;
         }
     }
     Ok(())

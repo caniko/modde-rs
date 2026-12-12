@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `modde tool setup reshade` detects game bitness and uses OptiScaler's
+  ReShade loader when OptiScaler already manages `dxgi.dll`. Reverting
+  ReShade restores the original loader setting. `--upgrade` now applies
+  the release automatically. On Linux, active HDR output can select a
+  matching RenoDX add-on for single-player games.
+- Install or update ReShade without running the Windows installer. Select a
+  game-specific RenoDX HDR add-on for single-player games. ReShade and
+  OptiScaler now reject overlapping file claims and restore replaced files
+  on revert. `modde tool preset` previews, applies and undoes a group of
+  graphics settings and files.
+
 ## [0.8.0] - 2026-11-22
 
 ### Added

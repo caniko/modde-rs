@@ -68,7 +68,7 @@ fn optiscaler_int8_variant_copies_int8_and_ignores_fp8_env() {
 }
 
 #[test]
-fn optiscaler_apply_removes_stale_alternate_proxy_dlls() {
+fn optiscaler_apply_preserves_unowned_alternate_proxy_dlls() {
     let source = tempfile::tempdir().expect("source");
     let game = tempfile::tempdir().expect("game");
     std::fs::write(source.path().join("OptiScaler.dll"), b"new dll").expect("source dll");
@@ -87,7 +87,10 @@ fn optiscaler_apply_removes_stale_alternate_proxy_dlls() {
     OptiScaler.apply(game.path(), &config).expect("apply");
 
     assert!(game.path().join("dxgi.dll").is_file());
-    assert!(!game.path().join("d3d12.dll").exists());
+    assert_eq!(
+        std::fs::read(game.path().join("d3d12.dll")).unwrap(),
+        b"old OptiScaler proxy"
+    );
     assert_eq!(
         std::fs::read(game.path().join("winmm.dll")).unwrap(),
         b"unrelated ASI loader"
@@ -334,6 +337,6 @@ fn optiscaler_apply_refuses_a_foreign_selected_proxy_before_removing_other_files
         },
     );
     config.set("managed_manifest", manifest);
-    super::super::apply::apply_payload(game.path(), None, &config, false).unwrap();
+    super::super::apply::apply_payload(game.path(), None, &config, None).unwrap();
     assert_eq!(std::fs::read(proxy).unwrap(), b"new OptiScaler");
 }

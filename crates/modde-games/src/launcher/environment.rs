@@ -121,6 +121,11 @@ pub async fn generate_tool_configs(game_id: &GameId, db: &modde_core::db::ModdeD
             enabled: true,
             settings: serde_json::from_str(&row.settings_json).unwrap_or_default(),
         };
+        // A preset already published this file as part of its undoable change.
+        // Regeneration would overwrite edits before revert could detect them.
+        if config.get_bool("_graphics_preset") {
+            continue;
+        }
         config.set("_game_id", serde_json::json!(game_id.as_str()));
 
         if let Some(generated) = tool.generate_config(&config) {

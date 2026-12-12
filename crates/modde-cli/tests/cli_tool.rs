@@ -2,7 +2,7 @@
 //!
 //! Everything runs offline: tool availability is only reported, and the
 //! `ReShade` / `OptiScaler` payloads come from local fixture directories.
-//! `tool releases` is not covered because it always queries GitHub.
+//! `tool releases` is not covered because it queries upstream servers.
 
 #![cfg(all(unix, feature = "cyberpunk", feature = "linux-integrations"))]
 
@@ -220,6 +220,216 @@ fn reshade_preview_apply_and_revert() {
 }
 
 #[test]
+fn graphics_preset_restores_files_and_settings_without_sources() {
+    let (fx, install) = sandbox();
+    let source = fx.root().join("shaders");
+    write_files(&source, &["dxgi.dll", "reshade-shaders/effect.fx"]);
+    let proxy = install.join("bin/x64/dxgi.dll");
+    std::fs::write(&proxy, b"original").unwrap();
+    let conf = fx.data_dir().join("tools").join(GAME).join("MangoHud.conf");
+    let file = fx.root().join("preset.toml");
+    let apply = ["preset", "--apply", file.to_str().unwrap()];
+    let body = format!(
+        "version = 1\n[tools.mangohud]\nposition = 'bottom-right'\n[tools.reshade]\nsource_dir = '{}'\n",
+        source.display()
+    );
+    std::fs::write(&file, format!("{body}typo = true")).unwrap();
+    assert!(err(&tool(&fx, &apply)).contains("unknown setting"));
+    std::fs::write(&file, body).unwrap();
+    let preview = ok(&tool(&fx, &[&apply[..], &["--dry-run"]].concat()));
+    assert!(preview.contains("dxgi.dll") && preview.contains("MangoHud"));
+    assert_eq!(std::fs::read(&proxy).unwrap(), b"original");
+    assert!(!conf.exists());
+    ok(&tool(&fx, &apply));
+    assert_eq!(std::fs::read(&proxy).unwrap(), b"x");
+    assert!(
+        std::fs::read_to_string(&conf)
+            .unwrap()
+            .contains("position=bottom-right")
+    );
+    assert!(err(&tool(&fx, &apply)).contains("active graphics preset"));
+    assert!(err(&tool(&fx, &["disable", "mangohud"])).contains("graphics preset"));
+    assert!(err(&tool(&fx, &["revert", "reshade"])).contains("graphics preset"));
+    std::fs::remove_file(file).unwrap();
+    std::fs::remove_dir_all(source).unwrap();
+    std::fs::write(&proxy, b"user change").unwrap();
+    assert!(err(&tool(&fx, &["preset", "--revert"])).contains("modified outside modde"));
+    assert_eq!(std::fs::read(&proxy).unwrap(), b"user change");
+    std::fs::write(&proxy, b"x").unwrap();
+    ok(&tool(&fx, &["preset", "--revert", "--dry-run"]));
+    assert!(conf.exists());
+    ok(&tool(&fx, &["preset", "--revert"]));
+    assert_eq!(std::fs::read(proxy).unwrap(), b"original");
+    assert!(!conf.exists());
+    assert!(!install.join("bin/x64/reshade-shaders/effect.fx").exists());
+    for id in ["mangohud", "reshade"] {
+        assert_eq!(json(&tool(&fx, &["show", id, "--json"]))["enabled"], false);
+    }
+}
+
+fn windows_binary(machine: u16, library: bool) -> [u8; 128] {
+    let mut dll = [0u8; 128];
+    dll[..2].copy_from_slice(b"MZ");
+    dll[60] = 64;
+    dll[64..66].copy_from_slice(b"PE");
+    dll[68..70].copy_from_slice(&machine.to_le_bytes());
+    dll[86] = 2;
+    dll[87] = if library { 0x20 } else { 0 };
+    dll
+}
+
+#[test]
+fn reshade_setup_checks_architecture_and_rechecks_saved_plans() {
+    let (fx, install) = sandbox();
+    let bin = install.join("bin/x64");
+    let source = fx.root().join("source");
+    std::fs::create_dir(&source).unwrap();
+    let setup = [
+        "setup",
+        "reshade",
+        "--local-source-dir",
+        source.to_str().unwrap(),
+    ];
+    let exe = bin.join("game.EXE");
+    let proxy = bin.join("dxgi.dll");
+    std::fs::write(&exe, windows_binary(0x14c, false)).unwrap();
+    std::fs::write(bin.join("helper.exe"), windows_binary(0x8664, false)).unwrap();
+    assert!(err(&tool(&fx, &setup)).contains("mixed 32/64-bit"));
+    std::fs::remove_file(bin.join("helper.exe")).unwrap();
+    let payload = source.join("ReShade32.dll");
+    std::fs::write(&payload, windows_binary(0x8664, true)).unwrap();
+    assert!(err(&tool(&fx, &setup)).contains("mismatched"));
+    std::fs::write(&payload, windows_binary(0x14c, true)).unwrap();
+    assert!(ok(&tool(&fx, &setup)).contains("32-bit, dxgi.dll"));
+    assert!(!proxy.exists());
+    std::fs::write(&proxy, b"foreign").unwrap();
+    assert!(err(&tool(&fx, &["apply", "reshade"])).contains("occupied"));
+    assert!(err(&tool(&fx, &setup)).contains("occupied"));
+    assert_eq!(std::fs::read(&proxy).unwrap(), b"foreign");
+    std::fs::remove_file(&proxy).unwrap();
+    ok(&tool(&fx, &["apply", "reshade"]));
+    assert_eq!(std::fs::read(&proxy).unwrap(), windows_binary(0x14c, true));
+    let show = json(&tool(&fx, &["show", "reshade", "--json"]));
+    assert_eq!(show["wineDllOverrides"], serde_json::json!(["dxgi"]));
+    ok(&tool(&fx, &["revert", "reshade"]));
+    assert!(!proxy.exists());
+}
+
+#[test]
+fn reshade_setup_uses_optiscaler_without_replacing_its_proxy() {
+    let (fx, install) = sandbox();
+    let bin = install.join("bin/x64");
+    let opti = fx.root().join("optiscaler");
+    optiscaler_source(&opti);
+    std::fs::write(
+        opti.join("OptiScaler.ini"),
+        "[Plugins]\nLoadReshade=auto\n[Other]\nLoadReshade=false\n",
+    )
+    .unwrap();
+    ok(&tool(
+        &fx,
+        &[
+            "setup",
+            "optiscaler",
+            "--apply",
+            "--local-source-dir",
+            opti.to_str().unwrap(),
+        ],
+    ));
+    let ini = bin.join("OptiScaler.ini");
+    let original = std::fs::read_to_string(&ini).unwrap();
+    let source = fx.root().join("reshade");
+    std::fs::create_dir(&source).unwrap();
+    let dll = windows_binary(0x8664, true);
+    std::fs::write(bin.join("game.exe"), windows_binary(0x8664, false)).unwrap();
+    std::fs::write(source.join("dxgi.dll"), dll).unwrap();
+    let side = bin.join("ReShade64.dll");
+    let setup = |mode| {
+        tool(
+            &fx,
+            &[
+                "setup",
+                "reshade",
+                "--local-source-dir",
+                source.to_str().unwrap(),
+                mode,
+            ],
+        )
+    };
+    std::fs::write(&side, b"foreign").unwrap();
+    assert!(err(&setup("--apply")).contains("occupied"));
+    assert_eq!(std::fs::read(&side).unwrap(), b"foreign");
+    std::fs::remove_file(&side).unwrap();
+    let plan = ok(&setup("--dry-run"));
+    assert!(plan.contains("64-bit, ReShade64.dll") && plan.contains("LoadReshade=true"));
+    assert_eq!(
+        json(&tool(&fx, &["show", "reshade", "--json"]))["enabled"],
+        false
+    );
+    assert!(!side.exists());
+    assert_eq!(std::fs::read_to_string(&ini).unwrap(), original);
+    ok(&setup("--apply"));
+    let patched = original.replace("LoadReshade=auto", "LoadReshade=true");
+    assert_eq!(std::fs::read_to_string(&ini).unwrap(), patched);
+    assert_eq!(std::fs::read(&side).unwrap(), dll);
+    assert_eq!(std::fs::read(bin.join("dxgi.dll")).unwrap(), b"x");
+    let show = json(&tool(&fx, &["show", "reshade", "--json"]));
+    assert_eq!(show["wineDllOverrides"], serde_json::json!([]));
+    assert!(show["effectiveSettings"]["renodx_addon"].is_null());
+    assert!(ok(&setup("--apply")).contains("0 changed"));
+    assert!(err(&tool(&fx, &["revert", "optiscaler"])).contains("revert ReShade"));
+    std::fs::write(&ini, b"custom").unwrap();
+    assert!(err(&tool(&fx, &["revert", "reshade"])).contains("modified outside modde"));
+    assert_eq!(std::fs::read(&ini).unwrap(), b"custom");
+    assert!(side.exists());
+    std::fs::write(&ini, patched).unwrap();
+    ok(&tool(&fx, &["revert", "reshade"]));
+    assert!(!side.exists());
+    assert_eq!(std::fs::read_to_string(&ini).unwrap(), original);
+    ok(&tool(&fx, &["revert", "optiscaler"]));
+    assert!(!bin.join("dxgi.dll").exists());
+}
+
+#[test]
+fn renodx_requires_matching_full_addon_build_and_reverts_with_reshade() {
+    let (fx, install) = sandbox();
+    let source = fx.root().join("local");
+    std::fs::create_dir(&source).unwrap();
+    let mut dll = windows_binary(0x8664, true);
+    std::fs::write(source.join("ReShade64.dll"), dll).unwrap();
+    let addon = source.join("renodx-test.addon64");
+    dll[68..70].copy_from_slice(&0x14c_u16.to_le_bytes());
+    std::fs::write(&addon, dll).unwrap();
+    ok(&tool(
+        &fx,
+        &[
+            "configure",
+            "reshade",
+            "--",
+            &format!("source_dir={}", source.display()),
+            &format!("renodx_addon={}", addon.display()),
+        ],
+    ));
+    assert!(err(&tool(&fx, &["apply", "reshade"])).contains("full add-on support"));
+    ok(&tool(
+        &fx,
+        &["configure", "reshade", "--", "addon_support=true"],
+    ));
+    assert!(err(&tool(&fx, &["apply", "reshade"])).contains("mismatched"));
+    let bin = install.join("bin/x64");
+    assert!(files_under(&bin).is_empty());
+    std::fs::copy(source.join("ReShade64.dll"), &addon).unwrap();
+    ok(&tool(&fx, &["apply", "reshade"]));
+    assert_eq!(files_under(&bin), ["dxgi.dll", "renodx-test.addon64"]);
+    assert_eq!(
+        json(&tool(&fx, &["diagnose", "optiscaler", "--json"]))["installStatus"],
+        "absent"
+    );
+    ok(&tool(&fx, &["revert", "reshade"]));
+    assert!(files_under(&bin).is_empty());
+}
+
+#[test]
 fn mangohud_has_no_game_files_to_apply() {
     let (fx, _install) = sandbox();
     assert!(ok(&tool(&fx, &["apply", "mangohud"])).contains("No files to apply for MangoHud"));
@@ -272,12 +482,9 @@ fn doctor_reports_every_tool_and_single_tools() {
     assert!(single.contains("mangohud:"), "{single}");
 }
 
-#[test]
-fn optiscaler_local_setup_applies_and_reverts() {
-    let (fx, install) = sandbox();
-    let source = fx.root().join("optiscaler");
+fn optiscaler_source(source: &Path) {
     write_files(
-        &source,
+        source,
         &[
             "OptiScaler.dll",
             "OptiScaler.ini",
@@ -286,6 +493,13 @@ fn optiscaler_local_setup_applies_and_reverts() {
             "FSR4_LATEST/amd_fidelityfx_upscaler_dx12.dll",
         ],
     );
+}
+
+#[test]
+fn optiscaler_local_setup_applies_and_reverts() {
+    let (fx, install) = sandbox();
+    let source = fx.root().join("optiscaler");
+    optiscaler_source(&source);
     let source = source.display().to_string();
     let local = ["--source", "local", "--local-source-dir", &source];
 
@@ -311,6 +525,23 @@ fn optiscaler_local_setup_applies_and_reverts() {
     );
     let sources = json(&tool(&fx, &["sources", "optiscaler", "--json"]));
     assert_eq!(sources["currentSourceDir"], source);
+    let shaders = fx.root().join("reshade");
+    std::fs::create_dir(&shaders).unwrap();
+    std::fs::write(shaders.join("dxgi.dll"), b"ReShade").unwrap();
+    ok(&tool(
+        &fx,
+        &[
+            "configure",
+            "reshade",
+            "--",
+            &format!("source_dir={}", shaders.display()),
+        ],
+    ));
+    assert!(err(&tool(&fx, &["apply", "reshade"])).contains("claimed by optiscaler"));
+    assert_eq!(
+        std::fs::read(install.join("bin/x64/dxgi.dll")).unwrap(),
+        b"x"
+    );
 
     ok(&tool(&fx, &["revert", "optiscaler"]));
     assert_eq!(files_under(&install.join("bin/x64")), [] as [&str; 0]);

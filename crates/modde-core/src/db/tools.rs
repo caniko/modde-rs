@@ -65,13 +65,106 @@ impl ModdeDb {
         files: Option<&[String]>,
     ) -> Result<()> {
         let mut tx = self.db.begin().await?;
-        let parent_node_id = tx
-            .fetch_one(
-                "SELECT (SELECT current_node_id FROM game_tools WHERE game_id = ? AND tool_id = ?)",
+        Self::write_tool(
+            &mut tx,
+            game_id,
+            tool_id,
+            Some((enabled, settings_json)),
+            reason,
+        )
+        .await?;
+        if let Some(paths) = files {
+            tx.execute(DELETE_APPLIED, &vals![game_id, tool_id]).await?;
+            for path in paths {
+                tx.execute(INSERT_APPLIED, &vals![game_id, tool_id, path.clone()])
+                    .await?;
+            }
+        }
+        tx.commit().await
+    }
+
+    /// Last durable file-transaction decision for this installation.
+    pub async fn graphics_receipt(&self, installation: &str) -> Result<Option<String>> {
+        self.db
+            .fetch_optional(
+                "SELECT receipt FROM graphics_commits WHERE installation = ?",
+                &vals![installation],
+                |row| row.string(0),
+            )
+            .await
+    }
+
+    /// Replace the selected settings and applied-file rows as a unit.
+    pub async fn commit_tool_changes(
+        &self,
+        game_id: &GameId,
+        changes: &[ToolChange],
+        reason: &str,
+        installation: &str,
+        receipt: &str,
+    ) -> Result<()> {
+        let mut tx = self.db.begin().await?;
+        for change in changes {
+            let tool_id = change.tool_id.as_str();
+            let config = change
+                .config
+                .as_ref()
+                .map(|(enabled, settings)| (*enabled, settings.as_str()));
+            Self::write_tool(&mut tx, game_id, tool_id, config, reason).await?;
+            if let Some(paths) = &change.files {
+                tx.execute(
+                    "DELETE FROM tool_applied_files WHERE game_id = ? AND tool_id = ?",
+                    &vals![game_id, tool_id],
+                )
+                .await?;
+                for path in paths {
+                    tx.execute(
+                        "INSERT INTO tool_applied_files (game_id, tool_id, rel_path) VALUES (?, ?, ?)",
+                        &vals![game_id, tool_id, path.as_str()],
+                    ).await?;
+                }
+            }
+        }
+        tx.execute(
+            "INSERT INTO graphics_commits (installation, receipt) VALUES (?, ?)
+             ON CONFLICT(installation) DO UPDATE SET receipt = excluded.receipt",
+            &vals![installation, receipt],
+        )
+        .await?;
+        tx.commit().await
+    }
+
+    async fn write_tool(
+        tx: &mut DbTx<'_>,
+        game_id: &GameId,
+        tool_id: &str,
+        config: Option<(bool, &str)>,
+        reason: &str,
+    ) -> Result<()> {
+        let (parent_node_id, previous) = tx.fetch_one(
+            "SELECT MAX(current_node_id), MAX(settings) FROM game_tools WHERE game_id = ? AND tool_id = ?",
+            &vals![game_id, tool_id],
+            |r| Ok((r.opt_string(0)?, r.opt_string(1)?)),
+        ).await?;
+        let pinned = |s: &str| {
+            serde_json::from_str::<serde_json::Value>(s)
+                .is_ok_and(|settings| settings.get("_graphics_preset").is_some())
+        };
+        if (previous.as_deref().is_some_and(pinned) && reason != "graphics:revert-preset")
+            || (config.is_some_and(|(_, s)| pinned(s)) && reason != "graphics:apply-preset")
+        {
+            return Err(CoreError::Other(
+                format!("{tool_id} is controlled by a graphics preset; revert it first").into(),
+            ));
+        }
+        let Some((enabled, settings_json)) = config else {
+            tx.execute(
+                "DELETE FROM game_tools WHERE game_id = ? AND tool_id = ?",
                 &vals![game_id, tool_id],
-                |r| r.opt_string(0),
             )
             .await?;
+            return Ok(());
+        };
         let node_id = new_tool_setting_node_id(game_id, tool_id);
         let reason = if reason.trim().is_empty() {
             "update"
@@ -112,14 +205,6 @@ impl ModdeDb {
             &vals![game_id, tool_id, enabled, settings_json, node_id],
         )
         .await?;
-        if let Some(paths) = files {
-            tx.execute(DELETE_APPLIED, &vals![game_id, tool_id]).await?;
-            for path in paths {
-                tx.execute(INSERT_APPLIED, &vals![game_id, tool_id, path.clone()])
-                    .await?;
-            }
-        }
-        tx.commit().await?;
         Ok(())
     }
 

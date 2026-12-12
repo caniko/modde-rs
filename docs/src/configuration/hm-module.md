@@ -301,8 +301,8 @@ patchers = {
 
 #### `tools.<id>.release`
 
-Pins a downloaded release asset for a release-backed tool. Today **only
-`optiscaler` supports release pinning** (sourced from
+Pins a downloaded release asset for a release-backed tool. Both
+`optiscaler` and `reshade` support release pinning (see
 [`nix/release-supporting-tools.nix`](https://github.com/caniko/modde-rs/blob/trunk/nix/release-supporting-tools.nix));
 setting `release` on any other tool fails an assertion.
 
@@ -398,8 +398,16 @@ to turn it on; there are no per-key settings to configure.
 
 | Key          | Type                                       | Description                                                          |
 | ------------ | ------------------------------------------ | ------------------------------------------------------------------- |
-| `dll_name`   | enum: `dxgi.dll`, `d3d11.dll`, `dinput8.dll` | DLL name copied into the executable directory                     |
+| `dll_name` | enum: `dxgi.dll`, `d3d11.dll`, `dinput8.dll`, `ReShade64.dll` | Use `ReShade64.dll` only with OptiScaler managing `dxgi.dll` |
 | `source_dir` | path                                       | Directory containing ReShade DLLs, `ReShade.ini`, and shader folders |
+| `settings_source_dir` | path | Separate `ReShade.ini`, presets and shader folder, retained across release updates |
+| `architecture` | enum: `64`, `32` | Game executable bitness (default `64`) |
+| `renodx_addon` | path | Game-specific RenoDX add-on for single-player use |
+| `addon_support` | bool | Confirm full add-on support for a local DLL |
+
+For RenoDX, pin the full add-on variant, for example `tag = "6.8.0";` and
+`asset = "ReShade_Setup_6.8.0_Addon.exe";`. Supply the trusted installer
+via `release.path` or a pinned URL and hash, not `source_dir`.
 
 ### optiscaler (free-form)
 

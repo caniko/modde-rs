@@ -77,7 +77,8 @@ pub use releases::{
 };
 pub use scan::{scan_optiscaler_install, scan_optiscaler_install_in_dir};
 
-use apply::*;
+use apply::preview_apply_for;
+pub(super) use apply::stage;
 use hardware::*;
 use ini::*;
 use paths::*;
@@ -86,6 +87,13 @@ use releases::*;
 use runtime::*;
 use scan::*;
 use settings::*;
+
+pub(super) fn matches_proxy_source(config: &ToolConfig, proxy: &Path) -> Result<bool> {
+    let Some(source) = resolve_source_dir(config) else {
+        return Ok(false);
+    };
+    super::graphics::same_file_contents(proxy, &source.join("OptiScaler.dll"))
+}
 
 const CUSTOM_OPTISCALER_PROFILE: &str = "custom";
 pub const OPTISCALER_SOURCE_OFFICIAL: &str = "github_release";
@@ -269,7 +277,7 @@ impl GameTool for OptiScaler {
         context: Option<&ToolGameContext>,
         config: &ToolConfig,
     ) -> Result<AppliedFiles> {
-        apply_for(game_dir, context, config)
+        super::graphics::apply(self.tool_id(), game_dir, context, config)
     }
 
     fn preview_apply_for(
@@ -278,7 +286,9 @@ impl GameTool for OptiScaler {
         context: Option<&ToolGameContext>,
         config: &ToolConfig,
     ) -> Result<ToolApplyPreview> {
-        preview_apply_for(game_dir, context, config)
+        let mut preview = preview_apply_for(game_dir, context, config)?;
+        super::graphics::check_preview(self.tool_id(), game_dir, &mut preview)?;
+        Ok(preview)
     }
 
     fn default_config(&self) -> ToolConfig {

@@ -230,6 +230,17 @@ pub(super) fn dispatch_async(cli: Cli) -> Result<()> {
                 }
             },
             Commands::Tool { action } => match action {
+                ToolAction::Preset {
+                    game,
+                    apply,
+                    dry_run,
+                    ..
+                } => {
+                    commands::tool::handle_preset(&game, apply.as_deref(), dry_run).await?;
+                }
+                ToolAction::Renodx { game, asset } => {
+                    commands::tool::handle_renodx(&game, asset.as_deref()).await?;
+                }
                 ToolAction::Run {
                     executable,
                     profile,

@@ -21,11 +21,11 @@ use super::hardware::apply_hardware_defaults_for_arch;
 use super::ini::effective_optiscaler_ini_overrides;
 use super::paths::{optipatcher_asi_source, proxy_name, resolve_source_dir, target_dir};
 use super::profiles::apply_optiscaler_profile_metadata;
-use super::scan::{file_hash_hex, managed_paths_for_executable_dir, normalize_rel_path};
+use super::scan::{file_hash_hex, normalize_rel_path, scan_in_installation};
 use super::wiki::{self, OptiScalerWikiEntry};
 use super::{
     OptiScalerDetectedFile, OptiScalerInstallState, OptiScalerVersionIdentity,
-    managed_manifest_json, scan_optiscaler_install_in_dir,
+    managed_manifest_json,
 };
 use crate::library::{LibraryGame, Store};
 use crate::tools::{AppliedFiles, ToolConfig, ToolGameContext};
@@ -448,8 +448,7 @@ fn inspect(
     dir: &Path,
     stored: &Stored,
 ) -> Result<OptiScalerInstallState> {
-    let paths = managed_paths_for_executable_dir(root, dir, &stored.managed_paths());
-    let mut detected = scan_optiscaler_install_in_dir(dir, &paths)?;
+    let mut detected = scan_in_installation(root, dir, &stored.managed_paths())?;
     detected.latest_backup = backup_for_executable_in(backup_root, dir);
     Ok(detected)
 }
@@ -859,6 +858,17 @@ async fn configure(
     }
     report.wine_dll_overrides = wine_override(&config);
     report.config = config;
+    let _guard = match crate::tools::graphics::guard_workflow(
+        &report.install_dir,
+        !options.dry_run,
+        &report.write_files,
+    ) {
+        Ok(guard) => guard,
+        Err(error) => {
+            report.blockers.push(error.to_string());
+            None
+        }
+    };
     if options.dry_run {
         return Ok(report);
     }
@@ -874,7 +884,7 @@ async fn configure(
     }
     let applied = match options.action {
         OptiScalerConfigureAction::Apply => {
-            apply_payload(&report.install_dir, Some(&context), &report.config, false)?.files
+            apply_payload(&report.install_dir, Some(&context), &report.config, None)?.files
         }
         OptiScalerConfigureAction::Remove => Vec::new(),
         OptiScalerConfigureAction::Restore => {

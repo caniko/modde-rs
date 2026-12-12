@@ -43,45 +43,31 @@ fn apply_tool_for_game_blocking(
         modde_games::tools::optiscaler::apply_hardware_defaults(&mut config);
     }
 
-    let applied = tool
-        .apply_for(&game_dir, context.as_ref(), &config)
-        .map_err(|err| err.to_string())?;
-    let paths = applied
-        .files
-        .iter()
-        .map(|path| path.to_string_lossy().replace('\\', "/"))
-        .collect::<Vec<_>>();
-    let validation_message = if tool_id == "optiscaler" {
-        validate_optiscaler_apply(&game_id, &game_dir, &config, &applied)?;
-        Some("validated managed install".to_string())
-    } else {
-        None
-    };
-
-    if tool_id == "optiscaler" {
-        config.set(
-            "managed_manifest",
-            modde_games::tools::optiscaler::managed_manifest_json(&game_dir, &applied),
-        );
-        if let serde_json::Value::Object(map) = &mut config.settings {
-            map.remove("force_config_reset");
-        }
-    }
-    let apply_signature = tool_apply_signature(&config.settings);
-    config.set("_last_applied_settings", apply_signature);
-    let settings_json = serde_json::to_string(&config.settings).map_err(|err| err.to_string())?;
-    crate::app::block_on(db.save_tool_config_with_reason(
+    let applied = crate::app::block_on(modde_games::tools::graphics::apply_tool(
+        &db,
         &typed_game_id,
-        &tool_id,
-        true,
-        &settings_json,
+        &game_dir,
+        context.as_ref(),
+        &mut config,
         "ui:apply",
+        |config, applied| {
+            if tool_id == "optiscaler" {
+                validate_optiscaler_apply(&game_id, &game_dir, config, applied)
+                    .map_err(anyhow::Error::msg)?;
+                if let Some(map) = config.settings.as_object_mut() {
+                    map.remove("force_config_reset");
+                }
+            }
+            config.set(
+                "_last_applied_settings",
+                tool_apply_signature(&config.settings),
+            );
+            Ok(())
+        },
     ))
     .map_err(|err| err.to_string())?;
-    crate::app::block_on(db.clear_applied_files(&typed_game_id, &tool_id))
-        .map_err(|err| err.to_string())?;
-    crate::app::block_on(db.save_applied_files(&typed_game_id, &tool_id, &paths))
-        .map_err(|err| err.to_string())?;
+    let validation_message =
+        (tool_id == "optiscaler").then(|| "validated managed install".to_string());
     crate::app::block_on(modde_games::launcher::generate_tool_configs(
         &typed_game_id,
         &db,
@@ -90,7 +76,7 @@ fn apply_tool_for_game_blocking(
 
     Ok(ToolApplyResult {
         display_name: tool.display_name().to_string(),
-        applied_file_count: paths.len(),
+        applied_file_count: applied.files.len(),
         validation_message,
     })
 }
@@ -117,15 +103,14 @@ fn revert_tool_for_game_blocking(
     let typed_game_id = GameId::from(game_id.as_str());
     let tool = modde_games::tools::resolve_tool(&tool_id)
         .ok_or_else(|| format!("Unknown tool: {tool_id}"))?;
-    let applied_paths = crate::app::block_on(db.load_applied_files(&typed_game_id, &tool_id))
-        .map_err(|err| err.to_string())?;
-    let applied = modde_games::tools::AppliedFiles {
-        files: applied_paths.iter().map(PathBuf::from).collect(),
-    };
-    tool.revert(&game_dir, &applied)
-        .map_err(|err| err.to_string())?;
-    crate::app::block_on(db.clear_applied_files(&typed_game_id, &tool_id))
-        .map_err(|err| err.to_string())?;
+    crate::app::block_on(modde_games::tools::graphics::revert_tool(
+        &db,
+        &typed_game_id,
+        &game_dir,
+        &tool_id,
+        false,
+    ))
+    .map_err(|err| err.to_string())?;
     crate::app::block_on(modde_games::launcher::generate_tool_configs(
         &typed_game_id,
         &db,
@@ -156,27 +141,12 @@ fn deactivate_optiscaler_for_game_blocking(
     let typed_game_id = GameId::from(game_id.as_str());
     let tool = modde_games::tools::resolve_tool("optiscaler")
         .ok_or_else(|| "OptiScaler tool is not registered".to_string())?;
-    let applied_paths = crate::app::block_on(db.load_applied_files(&typed_game_id, "optiscaler"))
-        .map_err(|err| err.to_string())?;
-    if !applied_paths.is_empty() {
-        let applied = modde_games::tools::AppliedFiles {
-            files: applied_paths.iter().map(PathBuf::from).collect(),
-        };
-        tool.revert(&game_dir, &applied)
-            .map_err(|err| err.to_string())?;
-        crate::app::block_on(db.clear_applied_files(&typed_game_id, "optiscaler"))
-            .map_err(|err| err.to_string())?;
-    }
-
-    let settings_json = crate::app::block_on(db.load_tool_config(&typed_game_id, "optiscaler"))
-        .map_err(|err| err.to_string())?
-        .map_or_else(|| "{}".to_string(), |row| row.settings_json);
-    crate::app::block_on(db.save_tool_config_with_reason(
+    crate::app::block_on(modde_games::tools::graphics::revert_tool(
+        &db,
         &typed_game_id,
+        &game_dir,
         "optiscaler",
-        false,
-        &settings_json,
-        "ui:deactivate",
+        true,
     ))
     .map_err(|err| err.to_string())?;
     crate::app::block_on(modde_games::launcher::generate_tool_configs(

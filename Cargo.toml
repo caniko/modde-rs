@@ -130,6 +130,7 @@ proptest = "1.11.0"
 
 # OS / system
 libc = "0.2.189"
+drm = "0.15.0"
 dirs = "7.0.0"
 which = "8.0.6"
 winreg = "0.56.0"

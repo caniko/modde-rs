@@ -164,6 +164,51 @@ async fn merge_group_spans_mods_in_mod_then_path_order() {
 }
 
 #[tokio::test]
+async fn graphics_batch_rolls_back_settings_history_and_files_on_conflict() {
+    let db = test_db().await;
+    let game = GameId::from("cyberpunk2077");
+    db.save_tool_config(&game, "reshade", false, "{}")
+        .await
+        .unwrap();
+    let changes = ["reshade", "optiscaler"].map(|tool| crate::db::ToolChange {
+        tool_id: tool.to_owned(),
+        config: Some((true, "{}".to_owned())),
+        files: Some(if tool == "reshade" {
+            vec!["dxgi.dll".to_owned()]
+        } else {
+            vec!["version.dll".to_owned(); 2]
+        }),
+    });
+    assert!(
+        db.commit_tool_changes(&game, &changes, "apply", "root", "1")
+            .await
+            .is_err()
+    );
+    assert!(
+        !db.load_tool_config(&game, "reshade")
+            .await
+            .unwrap()
+            .unwrap()
+            .enabled
+    );
+    assert!(
+        db.load_tool_config(&game, "optiscaler")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        db.list_tool_setting_history(&game, "reshade", 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(db.load_all_applied_files(&game).await.unwrap().is_empty());
+    assert!(db.graphics_receipt("root").await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn applied_files_dedupe_and_clear_per_tool_and_game() {
     let db = test_db().await;
     let game = GameId::from("cyberpunk2077");

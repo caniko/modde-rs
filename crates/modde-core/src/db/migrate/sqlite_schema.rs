@@ -356,4 +356,11 @@ ALTER TABLE profile_patcher_stages ADD COLUMN last_success_at TEXT;
 ALTER TABLE profile_patcher_stages ADD COLUMN timeout_seconds INTEGER NOT NULL DEFAULT 1800;
 ";
 
+pub(super) const SCHEMA_V18: &str = "
+CREATE TABLE IF NOT EXISTS graphics_commits (
+    installation TEXT PRIMARY KEY,
+    receipt TEXT NOT NULL
+);
+";
+
 // ── SQLite migration ladder ─────────────────────────────────────────────────
