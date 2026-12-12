@@ -101,6 +101,52 @@ fn release_enrollment_does_not_follow_pins_local_sources_or_other_copies() {
     assert!(!automatic(&config, root));
 }
 
+#[tokio::test]
+async fn launch_never_restores_a_pre_pin_optiscaler_proxy_from_its_own_receipt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let id = "cyberpunk2077";
+    let key = GameId::from(id);
+    let db = ModdeDb::open_memory().await.unwrap();
+    let dir = root.join("bin/x64");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("game.exe"), pe(0x8664, false)).unwrap();
+    let source = tempfile::tempdir().unwrap();
+    fs::write(source.path().join("OptiScaler.dll"), b"untrusted proxy").unwrap();
+    let mut config = optiscaler::OPTISCALER.default_config();
+    config.enabled = true;
+    config.set("source_mode", json!("local_dir"));
+    config.set("local_source_dir", json!(source.path()));
+    config.set("exe_subdir", json!("bin/x64"));
+    config.set("proxy_dll", json!("dxgi.dll"));
+    config.set("enable_optipatcher", json!(false));
+    apply_tool(&db, &key, &root, None, &mut config, "setup", |_, _| Ok(()))
+        .await
+        .unwrap();
+    let proxy = dir.join("dxgi.dll");
+    fs::remove_file(&proxy).unwrap();
+    config.set("source_mode", json!(optiscaler::OPTISCALER_SOURCE_OFFICIAL));
+    config.set("managed_install_root", json!(root));
+    for key in ["release_tag", "_auto_release"] {
+        config.set(key, json!("official:v0.9.5"));
+    }
+    db.save_tool_config(&key, "optiscaler", true, &config.settings.to_string())
+        .await
+        .unwrap();
+    let data = storage(&root).unwrap();
+    let report = maintain_installation(&db, id, root, data, Mode::Launch, HdrOutput::Sdr)
+        .await
+        .unwrap();
+    assert!(report.versions.is_empty());
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|s| s.contains("OptiScaler SHA-256 mismatch"))
+    );
+    assert!(!proxy.exists());
+}
+
 fn pe(machine: u16, dll: bool) -> [u8; 128] {
     let mut bytes = [0; 128];
     bytes[..2].copy_from_slice(b"MZ");

@@ -38,6 +38,7 @@ mod config;
 mod fgmod;
 mod hardware;
 mod ini;
+pub(super) mod managed;
 mod paths;
 mod profiles;
 mod releases;

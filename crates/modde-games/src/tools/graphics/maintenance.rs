@@ -300,29 +300,34 @@ async fn maintain_installation(
         {
             report.rollback.insert(config.tool_id.clone());
         }
-        if config.tool_id == "reshade" && auto_shade {
+        if (config.tool_id == "reshade" && auto_shade)
+            || (config.tool_id == "optiscaler" && auto_opti)
+        {
+            let tool = config.tool_id.as_str();
             for (path, file) in &state.files {
-                if file.tool != "reshade" {
+                if file.tool != tool {
                     continue;
                 }
-                let reason = match crate::tools::reshade::proxy_digest(config, path) {
-                    Ok(None) => continue,
-                    Ok(Some(expected)) if expected == file.installed => continue,
-                    Ok(Some(_)) => "SHA-256 mismatch".to_owned(),
-                    Err(error) => error.to_string(),
+                let Err(reason) = super::verify_payload(config, path, &file.installed) else {
+                    continue;
+                };
+                let name = if tool == "reshade" {
+                    "ReShade"
+                } else {
+                    "OptiScaler"
                 };
                 // OptiScaler can load ReShade too. Don't supply either Wine override.
                 report.versions.clear();
                 report
                     .warnings
-                    .push(format!("Untrusted ReShade proxy: {reason}"));
-                if let Err(error) = super::check_paths(&state, "reshade", &root, &[]) {
-                    report.rollback.remove("reshade");
+                    .push(format!("Untrusted {name} installation: {reason}"));
+                if let Err(error) = super::check_paths(&state, tool, &root, &[]) {
+                    report.rollback.remove(tool);
                     report.warnings.push(error.to_string());
                 } else {
                     report
                         .recommendations
-                        .push("Roll back ReShade before reinstalling".into());
+                        .push(format!("Roll back {name} before reinstalling"));
                 }
                 return Ok(report);
             }
@@ -468,9 +473,8 @@ async fn maintain_installation(
                         entry.proxy_dll
                     ));
                     if write {
-                        config.set("_auto_release", json!(tag));
+                        optiscaler::managed::prepare(&mut config).await?;
                         config.set("managed_install_root", json!(root));
-                        workflow::prepare_source(&mut config).await?;
                         let preview = optiscaler::OPTISCALER.preview_apply_for(
                             &root,
                             Some(&context),

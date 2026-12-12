@@ -2,6 +2,14 @@
 use super::config::optiscaler_config_reset_reason;
 use super::*;
 
+fn patcher_source(source: &Path, config: &ToolConfig) -> PathBuf {
+    if config.get_str("_auto_release").is_some() {
+        managed::patcher_path()
+    } else {
+        optipatcher_asi_source(source)
+    }
+}
+
 pub(in crate::tools) fn stage(
     game_dir: &Path,
     context: Option<&ToolGameContext>,
@@ -22,6 +30,9 @@ pub(super) fn apply_payload(
     let source_dir = resolve_source_dir(config).context(
         "optiscaler: choose a GitHub release, local directory, or install fgmod/goverlay",
     )?;
+    if config.get_str("_auto_release").is_some() {
+        managed::verify_source(config, &source_dir)?;
+    }
 
     let dll_name = proxy_name(config)?;
     let target_dir = target_dir(game_dir, context, config)?;
@@ -131,7 +142,7 @@ pub(super) fn apply_payload(
     }
 
     if config.get_bool("enable_optipatcher") {
-        let optipatcher_src = optipatcher_asi_source(&source_dir);
+        let optipatcher_src = patcher_source(&source_dir, config);
         if !optipatcher_src.is_file() {
             anyhow::bail!(
                 "optiscaler: OptiPatcher.asi is required but not cached; install or update the selected OptiScaler release first"
@@ -286,7 +297,7 @@ pub(super) fn preview_apply_for(
     }
 
     if config.get_bool("enable_optipatcher") {
-        let optipatcher_src = optipatcher_asi_source(&source_dir);
+        let optipatcher_src = patcher_source(&source_dir, config);
         if optipatcher_src.is_file() {
             preview_source_file(
                 game_dir,

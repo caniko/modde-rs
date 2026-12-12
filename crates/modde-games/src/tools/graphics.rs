@@ -83,6 +83,21 @@ pub(super) fn hash(path: &Path) -> Result<String> {
     Ok(result)
 }
 
+fn verify_payload(config: &ToolConfig, path: &Path, digest: &str) -> Result<()> {
+    match config.tool_id.as_str() {
+        "reshade" => {
+            if let Some(expected) = reshade::proxy_digest(config, path)? {
+                ensure!(digest == expected, "ReShade proxy SHA-256 mismatch");
+            }
+        }
+        "optiscaler" if config.get_str("_auto_release").is_some() => {
+            optiscaler::managed::verify_file(config, path, digest)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn current(path: &Path) -> Result<Option<String>> {
     if path.try_exists()? {
         Ok(Some(hash(path)?))
@@ -426,11 +441,7 @@ impl<'a> Transaction<'a> {
             let dest = destination(self.root, path)?;
             let src = destination(stage.path(), path)?;
             let installed = hash(&src)?;
-            if tool == "reshade"
-                && let Some(expected) = reshade::proxy_digest(config, path)?
-            {
-                ensure!(installed == expected, "ReShade proxy SHA-256 mismatch");
-            }
+            verify_payload(config, path, &installed)?;
             let original = if let Some(previous) = self.before.files.get(path) {
                 ensure!(
                     previous.tool == tool,

@@ -199,6 +199,8 @@ Use `--all --apply` to apply compatible plans across the library. Modde skips am
 
 When you launch through modde, it checks automatically managed files and restores missing copies from verified backups. It leaves edited files alone. It checks releases daily and when the display or game executable changes. If ReShade uses OptiScaler's loader, roll back ReShade before changing OptiScaler.
 
+Automatic OptiScaler installs use SHA-256 hashes bundled with modde for the release archive, DLLs and optional OptiPatcher. A changed download or unrecognized binary stops deployment. Update modde for new trusted releases. Manual release and local folder selections stay under your control.
+
 Open **Tools → Graphics** to see detected output, GPU, executable bitness, installed versions and compatibility warnings. **Roll back** removes the selected component and stops its automatic updates. Rolling back ReShade also removes its managed RenoDX add-on.
 
 ## ReShade
