@@ -262,7 +262,11 @@ fn optiscaler_update(
 pub async fn maintain(db: &ModdeDb, id: &str, root: &Path, mode: Mode) -> Result<Dashboard> {
     let root = root.canonicalize()?;
     let dir = storage(&root)?;
-    if mode == Mode::Launch && !dir.join("state.json").try_exists()? {
+    // The first publish writes its journal before the first manifest exists.
+    if mode == Mode::Launch
+        && !dir.join("pending.json").try_exists()?
+        && !dir.join("state.json").try_exists()?
+    {
         return Ok(Dashboard::default());
     }
     maintain_installation(db, id, root, dir, mode, HdrOutput::detect()).await

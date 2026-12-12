@@ -606,7 +606,7 @@ async fn optiscaler_manual_source_replaces_automatic_selection_before_apply() {
 }
 
 #[tokio::test]
-async fn profile_launch_rejects_an_untrusted_automatic_proxy_before_dispatch() {
+async fn profile_launch_rejects_untrusted_or_uncommitted_graphics_before_dispatch() {
     use modde_core::library::LaunchSettings;
     use std::os::unix::fs::PermissionsExt;
 
@@ -634,7 +634,8 @@ async fn profile_launch_rejects_an_untrusted_automatic_proxy_before_dispatch() {
         .unwrap()
         .unwrap();
     let mut settings: Value = serde_json::from_str(&row.settings_json).unwrap();
-    settings["managed_install_root"] = serde_json::json!(install.canonicalize().unwrap());
+    let root = install.canonicalize().unwrap();
+    settings["managed_install_root"] = serde_json::json!(root);
     settings["source_mode"] = "github_release".into();
     settings["release_tag"] = "official:v0.9.5".into();
     settings["_auto_release"] = settings["release_tag"].clone();
@@ -678,6 +679,10 @@ async fn profile_launch_rejects_an_untrusted_automatic_proxy_before_dispatch() {
     };
     configure(&launch);
     ok(&run(&["library", "adopt", id, "--profile", "original"]));
+    let key = modde_core::hash::sha256_hex(root.as_os_str().as_encoded_bytes());
+    let graphics = fx.data_dir().join("graphics").join(key);
+    let state = graphics.join("state.json");
+    let pending = graphics.join("pending.json");
     for active in [false, true] {
         if active {
             launch.profile = None;
@@ -687,6 +692,16 @@ async fn profile_launch_rejects_an_untrusted_automatic_proxy_before_dispatch() {
         let error = err(&run(&["library", "play", id]));
         assert!(error.contains("Untrusted OptiScaler"), "{error}");
         assert!(error.contains("Graphics verification failed"), "{error}");
+
+        // Simulate interruption after the first publish but before manifest commit.
+        std::fs::rename(&state, &pending).unwrap();
+        let error = err(&run(&["library", "play", id]));
+        assert!(
+            error.contains("Recover the pending graphics transaction first"),
+            "{error}"
+        );
+        assert!(!state.exists());
+        std::fs::rename(&pending, &state).unwrap();
     }
 }
 
