@@ -1,8 +1,7 @@
 # The Witcher 3: Wild Hunt
 
-The Witcher 3: Wild Hunt is the second REDengine title modde supports (alongside
-[Cyberpunk 2077](cyberpunk2077.md)). It ships as a built-in plugin under the
-`witcher3` game id.
+The Witcher 3: Wild Hunt is modde's second REDengine title, alongside
+[Cyberpunk 2077](cyberpunk2077.md). Its built-in plugin uses the `witcher3` game id.
 
 ## Engine & overall status
 
@@ -17,13 +16,11 @@ The Witcher 3: Wild Hunt is the second REDengine title modde supports (alongside
 | Save tracking | `Done` |
 
 The status is **`Partial`**, matching the [supported games table](supported-games.md).
-Deployment, the filesystem scanner, `.ws` script-conflict classification, save
-tracking, and Wine/Proton DLL-override detection are wired up and reachable, but
-The Witcher 3 does not yet have the deeper engine integrations some Bethesda
-titles enjoy (there is no LOOT-style load-order sorter and no plugin
-validation — REDengine has no `.esp`/`.esm` plugin model). Treat it as solid for
-loose-folder mods and script mods, with the usual REDengine caveat that
-heavily-scripted modlists still benefit from manual review.
+modde deploys mods, scans the filesystem, classifies `.ws` script conflicts,
+tracks saves, and detects Wine/Proton DLL overrides. Unlike some Bethesda titles,
+The Witcher 3 has no LOOT-style sorter or plugin validation: REDengine has no
+`.esp`/`.esm` plugin model. Support is solid for loose-folder and script mods;
+heavily scripted modlists still benefit from manual review.
 
 ## Install detection
 
@@ -45,10 +42,11 @@ what modde found, and confirm the resolved path before deploying:
 modde detect
 ```
 
-Because no Heroic GOG/Epic app ids are registered for this title yet, GOG and
-Epic copies are not auto-detected. You can still point a profile at any install
-directory manually (see the worked example below) — detection only affects
-auto-discovery, not the ability to deploy into a known path.
+Without registered Heroic GOG/Epic app ids, modde cannot auto-detect GOG or Epic
+copies. Auto-detection is optional for deployment: you can configure any known
+install directory manually with a `[[game_paths]]` entry in `settings.toml`
+(see [Settings file](../configuration/settings-file.md); Home Manager `gameDir`
+is Wabbajack-only).
 
 ### Proton prefix
 
@@ -67,21 +65,19 @@ The mod directory is `mods/` directly under the game install:
 <install>/mods/
 ```
 
-REDengine loads mods from a small set of well-known top-level roots. modde
-recognises the multi-root REDkit/REDmod-style layout — `mods/`, `dlc/`, `bin/`,
-and `content/` — and chooses its deploy path accordingly:
+modde chooses the deployment layout based on REDengine's top-level
+REDkit/REDmod-style roots: `mods/`, `dlc/`, `bin/`, and `content/`.
 
 - **Multi-root overlay** — If the staged content already contains any of
   `mods/`, `dlc/`, `bin/`, or `content/` at its top level, modde symlinks those
-  roots straight into the install (a symlink farm, leaving the original game
-  files untouched). This is what most archive mods that bundle their own
-  `mods/modFoo/` directory will hit.
+  roots straight into the install. This is what most archive mods that bundle
+  their own `mods/modFoo/` directory will hit.
 - **Single mod-root deploy** — Otherwise modde treats the staged tree as the
   contents of one mod and deploys it into the resolved mod root under `mods/`.
 
-Either way deployment is non-destructive and reversible — see
-[Deployment & VFS](../guides/deployment.md) for the build → materialize → deploy
-pipeline and `modde rollback`.
+Back up existing files in the game directory before deploying, since colliding
+target paths can be overwritten. See [Deployment & VFS](../guides/deployment.md)
+for the build → materialize → deploy pipeline and `modde rollback` limits.
 
 ### Archive analysis
 
@@ -141,10 +137,9 @@ modde collisions --profile my-witcher3
 
 ### `.ws` script conflicts
 
-The defining gotcha for Witcher 3 modding is **script merging**: many mods ship
-gameplay scripts under `content/scripts/`, and REDengine compiles only one copy
-of each script file. Two mods that both ship `r4Player.ws` will silently clobber
-each other unless their changes are merged.
+Many mods ship gameplay scripts under `content/scripts/`, but REDengine compiles
+only one copy of each script file. If two mods ship `r4Player.ws`, one silently
+overrides the other unless you merge their changes.
 
 modde detects this specifically:
 
@@ -173,10 +168,9 @@ per-file hiding.
 | Recursive | No — top-level of the save dir only |
 | Save profiles | Supported |
 
-Saves live in a git-backed vault per the [Save Management](../guides/saves.md)
-guide, with one branch per profile. For The Witcher 3 modde tracks `*.sav` files
-at the top level of the save directory and ignores the `*.png` save-thumbnail
-images that sit alongside them.
+modde stores saves in the git-backed vault described in
+[Save Management](../guides/saves.md), with one branch per profile. It tracks
+top-level `*.sav` files and ignores the accompanying `*.png` thumbnails.
 
 ### What is fingerprinted
 
@@ -219,10 +213,8 @@ reporting; modde does not repack them.
 
 ## Gaming tools that matter
 
-modde does not ship any built-in OptiScaler presets for The Witcher 3 — the
-title's OptiScaler profile list is empty — so upscaling is best handled through
-the generic `optiscaler` tool or your own pin if you want one. The tools that
-matter most here:
+The Witcher 3's OptiScaler profile list is empty. Use the generic `optiscaler`
+tool or your own pin for upscaling. Other useful tools:
 
 - **`proton`** — runner version, prefix override, `extra_env`, and DLL-override
   mode. This is where you control how the game launches under Proton.
@@ -248,10 +240,9 @@ picked up under Proton without hand-editing the prefix.
 
 ## Linux / Proton notes & gotchas
 
-These notes cover the game's runtime on Linux and macOS, where The Witcher 3 runs
-through Proton/Wine. On Windows the game runs natively — there is no Wine prefix,
-proxy DLLs load directly, and saves live at their native Windows location. modde
-itself runs natively on all three platforms.
+The Witcher 3 runs through Proton/Wine on Linux and macOS. On Windows it runs
+natively without a Wine prefix: proxy DLLs load directly and saves use the
+native Windows location. modde runs natively on all three platforms.
 
 - **Documents path.** The save directory is the Wine/Proton-mapped
   `~/Documents/The Witcher 3/gamesaves`. If your distro or home setup relocates
@@ -265,8 +256,10 @@ itself runs natively on all three platforms.
   is missing. modde sets these automatically when it sees the DLL; if you install
   such a mod outside modde, you may need to set the override yourself via the
   `proton` tool.
-- **No Heroic auto-detect.** GOG/Epic copies are not auto-discovered; point the
-  profile's `gameDir` at the install directory explicitly.
+- **No Heroic auto-detect.** GOG/Epic copies are not auto-discovered; add a
+  `[[game_paths]]` entry to `settings.toml` (see
+  [Settings file](../configuration/settings-file.md)); Home Manager `gameDir` is
+  only read by Wabbajack profiles.
 
 ## Worked example
 
@@ -281,7 +274,6 @@ programs.modde = {
   profiles.my-witcher3 = {
     game = "witcher3";
     installMode = "auto";
-    gameDir = "/home/me/.local/share/Steam/steamapps/common/The Witcher 3";
 
     tools = {
       gamemode.enable = true;
@@ -303,9 +295,10 @@ programs.modde = {
 };
 ```
 
-Declare the profile before the game is installed by omitting `gameDir` or setting
+Declare the profile before the game is installed by setting
 `installMode = "await-game"`; activation prints the next step instead of failing.
-After Steam finishes installing, set `gameDir` and rebuild. See the
+After Steam finishes installing, switch `installMode` back to `"auto"` (or
+remove it), and rebuild. See the
 [Home-Manager Module](../configuration/hm-module.md) reference for every option.
 
 ### CLI workflow

@@ -1,7 +1,5 @@
 # Contributing to modde
 
-Thank you for your interest in contributing to modde!
-
 ## Getting Started
 
 ### Prerequisites
@@ -50,9 +48,8 @@ RUST_LOG=modde_ui=trace,modde_core=debug cargo xtask gui
 
 ### Nix shells
 
-The default shell (what `nix develop` and direnv load) holds application
-development only: build, run, test, lint, debug. Website and release
-tooling are separate shells you activate explicitly:
+The default shell (`nix develop` or direnv) only covers application development:
+build, run, test, lint, and debug. Activate website and release shells explicitly:
 
 | Shell | Activate | Contains |
 | ----- | -------- | -------- |
@@ -60,8 +57,8 @@ tooling are separate shells you activate explicitly:
 | docs | `nix develop .#docs` | Default docs tooling plus `plinth-project` (Dioxus site generator), `visual-rubric`, mdBook — for `just website-serve` / `just website-audit` |
 | release | `nix develop .#release` | Default dev packages plus packaging/signing/VM tools (cargo-deb, RPM/COPR, Flatpak, cosign/minisign, QEMU, Wine) — for `scripts/release-local-check.sh` |
 
-Plinth is a project dependency (website outputs, Pages deployment), but it
-never belongs in the default shell: modde itself is Iced-only.
+Plinth is a project dependency for website outputs and Pages deployment. Keep it
+out of the default shell: modde itself uses only Iced.
 
 ### Project Structure
 
@@ -76,7 +73,7 @@ crates/
 
 ## Making Changes
 
-1. Fork the repository on Codeberg
+1. Fork the repository on GitHub
 2. Create a feature branch from `trunk`
 3. Make your changes
 4. Ensure `cargo xtask check` passes
@@ -102,8 +99,7 @@ See `crates/modde-games/src/cyberpunk/` for a complete example.
 
 ### Where things are
 
-When adding tests, benches, or coverage to the workspace, model new work on the
-existing scaffolding rather than re-deriving it:
+Use these workspace patterns when adding tests, benches, or coverage:
 
 | Area | Entry point |
 | ---- | ----------- |
@@ -114,13 +110,13 @@ existing scaffolding rather than re-deriving it:
 | Concurrency / stress tests | `crates/modde-core/tests/concurrency_tests.rs` |
 | Nexus base-URL override (point a client at a mock server) | `crates/modde-sources/src/nexus/mod.rs` — `base_url()` / `graphql_url()` |
 
-The Nexus client honors `MODDE_NEXUS_BASE_URL` and `MODDE_NEXUS_GRAPHQL_URL`
-environment variables so integration tests can point its REST v1 and GraphQL v2
-calls at a wiremock instance instead of the live Nexus API.
+The Nexus client honors `MODDE_NEXUS_BASE_URL` for REST v1 and
+`MODDE_NEXUS_GRAPHQL_URL` for GraphQL v2; integration tests can point both at
+wiremock instead of the live API.
 
 #### Coverage
 
-Coverage runs through the xtask wrapper (`cargo-llvm-cov` is in the devShell):
+Use xtask for coverage (`cargo-llvm-cov` is in the devShell):
 
 ```sh
 # Terminal summary
@@ -136,20 +132,24 @@ cargo xtask coverage --lcov
 cargo xtask coverage --ci --fail-under <N>
 ```
 
-`--ci` is what Forgejo Actions runs; `--lcov` writes
-`target/llvm-cov/lcov.info`, which is the input for any coverage badge or upload
-step.
+Run `cargo xtask coverage --ci` locally for threshold enforcement (GitHub
+Actions runs the workspace test suite rather than a coverage gate). `--lcov`
+writes `target/llvm-cov/lcov.info` for coverage badges and uploads.
 
 #### Fuzzing
 
-`cargo-fuzz` requires nightly Rust, while `flake.nix` pins a stable toolchain.
-Property-style fuzzing that must run on stable should use `arbitrary`-based
-proptest targets (model after the proptest scaffolding above) rather than
-`cargo-fuzz`.
+`cargo-fuzz` requires nightly Rust, whereas the workspace targets stable Rust
+(`rust-version = "1.94"` in `Cargo.toml`, with stable Linux Cargo release builds
+in `.github/workflows/release.yml`; `flake.nix` uses a nightly devShell
+toolchain for development tooling). For stable-compatible property-style
+fuzzing, follow the proptest example above and use `arbitrary`-based targets
+instead of `cargo-fuzz`.
 
 ## Reporting Issues
 
-Please file issues on the [GitHub issue tracker](https://github.com/caniko/modde-rs/issues).
+GitHub Issues is not currently enabled on `caniko/modde-rs`. Submit fixes as a
+pull request, or contact the maintainer at the address recorded in
+`keys/maintainers.gpg`.
 
 Include:
 
@@ -161,110 +161,100 @@ Include:
 ## Releases
 
 Release tags are bare semver names such as `0.2.0` or `1.0.0-rc.1`.
-Fedora COPR wiring lives in the release workflow and the distribution-channel
-table below; there is no separate COPR release document in this repository.
+See the release workflow and table below for Fedora COPR wiring; this repo has
+no separate COPR release document.
 
 ### Release tooling
 
 - Run releases through `cargo xtask release {patch|minor|major|prerelease} -m "<message>"`.
 - The xtask wrapper delegates to `simit release` from the devShell. For a new minor release candidate, use `cargo xtask release minor --pre rc.1 -m "Release 1.0.0-rc.1"`; for the next RC on an already-prerelease version, use `cargo xtask release prerelease --pre rc.2 -m "Release 1.0.0-rc.2"`.
-- Tags are bare semver with no `v` prefix; `.forgejo/workflows/release.yml` triggers on `[0-9]*`.
+- Tags are bare semver with no `v` prefix; [`.github/workflows/release.yml`](.github/workflows/release.yml) triggers on `[0-9]*`.
 - Stable tags must match `X.Y.Z`. Prerelease tags must match `X.Y.Z-rc.N`, `X.Y.Z-beta.N`, or `X.Y.Z-alpha.N`.
 - Every tag must have a matching `## [X.Y.Z] - YYYY-MM-DD` or `## [X.Y.Z-rc.N] - YYYY-MM-DD` heading in `CHANGELOG.md` before CI will build.
-- Prerelease tags run the full build, signing, smoke, Codeberg release, Attic push, and COPR upload, but Codeberg marks them as prereleases. Stable-only channels are skipped: crates.io, Homebrew, AUR `modde-bin`, winget, Scoop, and Flathub.
+- Prerelease tags run the full build, signing, smoke, GitHub release, and Attic push, marked as prereleases (COPR also builds when COPR credentials are configured, or warns and skips when the project is inactive and credentials are missing). Stable-only channels are skipped: Homebrew, AUR `modde-bin`, winget, Scoop, Chocolatey, Flathub, and APT (the workflow has no crates.io publish step).
 - COPR prereleases publish to `caniko/modde-rs-testing`; create that COPR project before the first RC tag.
 - Keep the `## [Unreleased]` heading in `CHANGELOG.md` exactly as-is so simit can update it.
-- modde-rs does not run `simit init-ci --check` or `simit init-flake --check`.
-- Those checks would treat this repo's bespoke `atlas` workflows and harbor-rs-driven flake as drift.
+- `.github/workflows/ci.yaml`, `nix-builds.yaml`, `pages.yaml`, `prebuild.yaml`, and `release.yml` are generated by `simit` (manual edits are reported as `ci=drift` by `simit` drift checks); `flake.nix` is driven by `harbor-rs`.
+- To republish specific downstream channels for an existing release tag, manually dispatch `.github/workflows/release.yml` with the `tag` and `channels` inputs (for example `channels: winget,chocolatey`).
 - The rationale, revisit conditions, and other non-obvious choices live in the [Architecture reference](https://modde.tartanoglu.com/docs/reference/architecture.html) (see its "Release, packaging, and tooling decisions" section).
 
 ### Distribution channels
 
-A stable tag fans out to several downstream channels from the single
-`.forgejo/workflows/release.yml` run; prerelease tags publish only the
-prerelease-safe subset. Each external channel is gated on its credential being
-present and **skips with a warning when the secret is unset**, so pull requests
-and dry-run tags never fail on a missing publish credential. A production
-release should treat such a skip as a release blocker for that channel.
+Pushing a release tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml),
+which publishes a stable tag's artifacts to several channels; prereleases
+publish only to the prerelease-safe subset. Credential preflight unconditionally
+requires APT (`MODDE_APT_REPO_SSH_KEY`, `MODDE_APT_REPO_GPG_KEY`,
+`MODDE_APT_REPO_GPG_KEY_ID`, `MODDE_APT_REPO_GPG_FINGERPRINT`,
+`MODDE_APT_REPO_GPG_PUBLIC_KEY`) and Scoop (`SCOOP_BUCKET_TOKEN`)
+credentials on every stable tag before any publisher probe; other external
+publishers become required when active and may warn and skip only while
+inactive. Treat any skipped publisher as a blocker for that channel in
+production releases.
 
 | Channel | Artifact / target | Publish gate | State |
 | ------- | ----------------- | ------------ | ----- |
-| Codeberg release | tarballs, AppImages, SRPM, SBOMs, signatures | always (stable + prerelease) | Live |
+| GitHub release | tarballs, ZIP, AppImages, SRPM, SBOMs, signatures | always (stable + prerelease) | Wired; first release pending |
 | Nix flake / home-manager | flake outputs | n/a (consumed directly from the repo) | Live |
 | Attic cache | `https://attic.candee.baby/canix` | always | Live |
-| Fedora COPR | SRPM upload | always; prereleases land in `caniko/modde-rs-testing` | Wired, not publicly discoverable |
-| Debian/Ubuntu APT | `.deb` via Simit's APT publisher to `caniko/apt-modde` | stable only; `modde_apt_repo_ssh_key` | Bootstrapped; deploy key pending |
+| Fedora COPR | SRPM upload | stable + prerelease when active/configured (warns and skips if inactive without credentials); prereleases land in `caniko/modde-rs-testing` | Wired, not publicly discoverable |
+| Debian/Ubuntu APT | `.deb` via Simit's APT publisher to `caniko/apt-modde` | stable only; required in preflight (`MODDE_APT_REPO_SSH_KEY`, `MODDE_APT_REPO_GPG_KEY`, `MODDE_APT_REPO_GPG_KEY_ID`, `MODDE_APT_REPO_GPG_FINGERPRINT`, `MODDE_APT_REPO_GPG_PUBLIC_KEY`) | Bootstrapped; deploy key pending |
 | Arch AUR | `modde`, `modde-bin`, `modde-git` PKGBUILDs | stable only; `AUR_SSH_KEY` | Staged, not pushed |
 | Flathub | `com.tartanoglu.modde` manifest PR | stable only; `FLATHUB_TOKEN` | Staged, submission not accepted |
-| crates.io | per-crate `cargo publish` | stable only | Stable-only |
-| Homebrew tap | `caniko/homebrew-modde` formula | stable only | Staged |
+| Homebrew tap | `caniko/homebrew-modde` formula | stable only; `homebrew_tap_token` | Staged |
 | winget | `Caniko.Modde` PR to `microsoft/winget-pkgs` | stable only; `WINGET_PAT` | Staged |
-| Scoop | `caniko/scoop-modde` bucket | stable only; `CODEBERG_TOKEN` | Wired; first release pending |
+| Scoop | `caniko/scoop-modde` bucket | stable only; required in preflight (`SCOOP_BUCKET_TOKEN`) | Wired; first release pending |
+| Chocolatey | `modde` package | stable only; `CHOCOLATEY_API_KEY` | Staged |
 
 Only the Nix flake, home-manager module, and the Attic cache are live for end
-users today; APT and Scoop are bootstrapped and await the first successful
-release publication. The honest per-channel status that ships to users lives in
-[docs/src/getting-started/installation.md](docs/src/getting-started/installation.md);
-keep that page and this table consistent when a channel goes live.
-
-Channel notes worth remembering across releases:
+users. APT and Scoop are bootstrapped; each awaits its first successful
+publication to that channel; `release.yml` does not publish to crates.io. When
+a channel goes live, update both this table and the user-facing
+[docs/src/getting-started/installation.md](docs/src/getting-started/installation.md).
 
 - **Prerelease gating.** Tags matching `X.Y.Z-rc.N` / `-beta.N` / `-alpha.N`
-  run the full build, sign, smoke, Codeberg release, and Attic push, are marked
-  `prerelease: true` on Codeberg, and skip every stable-only channel
-  (crates.io, Homebrew, AUR, winget, Scoop, Flathub, APT). COPR still builds
-  but lands in `caniko/modde-rs-testing`.
+  run the full build, sign, smoke, GitHub release, and Attic push, are marked
+  `prerelease: true` on GitHub, and skip every stable-only channel
+  (Homebrew, AUR, winget, Scoop, Chocolatey, Flathub, APT). For COPR, it submits
+  the SRPM to `caniko/modde-rs-testing` when COPR credentials are available,
+  warns and skips if the channel is inactive without credentials, and fails if
+  the channel is active without credentials.
 - **Windows binaries are repackaged as `.zip`** alongside the `.tar.gz` for
   winget and Scoop, which do not accept `.tar.gz`. The Scoop `hash` matches the
   downloaded `.zip`, not the binaries inside it.
 - **APT publishes over SSH**, not an HTTPS token: Simit's `dist apt publish`
   command builds the history-preserving `reprepro` tree and pushes the `pages`
-  branch of `caniko/apt-modde` using the `modde_apt_repo_ssh_key` deploy key
+  branch of `caniko/apt-modde` using the `MODDE_APT_REPO_SSH_KEY` deploy key
   (write access), with temporary host-key and GPG handling. The public Pages
   endpoint is `https://apt.modde.tartanoglu.com/`; the repository signing-key
   fingerprint and key-rotation procedure are documented in [SECURITY.md](SECURITY.md).
-- **Scoop uses the shared Codeberg credential**: Simit's release template maps
-  the `CODEBERG_TOKEN` Actions secret to its bucket-publish environment, and
-  updates `caniko/scoop-modde/bucket/modde.json` from the tagged Codeberg
+- **Scoop uses `SCOOP_BUCKET_TOKEN`**: Simit's release template maps
+  the `SCOOP_BUCKET_TOKEN` Actions secret to its bucket-publish step, and
+  updates `caniko/scoop-modde/bucket/modde.json` from the tagged GitHub
   release ZIP.
-- **macOS/Windows artifacts are experimental.** They build in CI but there is no
-  published Codeberg release asset for them yet; do not advertise them as
-  shipped.
+- **macOS/Windows artifacts are experimental.** The release workflow uploads
+  the macOS tarball and Windows ZIP/tarball to the GitHub release when a
+  release succeeds, but treat those platforms as experimental until verified
+  end to end.
 
-### Website and Codeberg Pages
+### Website and GitHub Pages
 
-The modde website is published at `https://modde.tartanoglu.com/` from the
-generated `site` flake output. The presentation site lives in `website/`, the
-mdBook docs live in `docs/`, and the combined output puts docs under `/docs/`.
+The generated `site` flake output is published at
+`https://modde.tartanoglu.com/`. It serves the presentation site from
+`website/` at the root and the mdBook from `docs/` under `/docs/`.
 
-When creating or changing any website for this project family, follow the current
-Codeberg Pages split:
-
-- For a `*.codeberg.page` URL, use the new git-pages flow or Forgejo Actions
-  publishing for that repository.
-- For a custom domain, use Codeberg's legacy Pages flow until git-pages supports
-  custom domains: publish static output to a `pages` branch and include a plain
-  `.domains` file listing the custom domain.
-- For `modde.tartanoglu.com`, `nix build .#site` must produce `.domains` with
-  exactly `modde.tartanoglu.com`, and `.forgejo/workflows/pages.yml` publishes
-  that output with `nix run .#deploy-pages`.
-- Declare DNS in canix, not by hand in the Cloudflare UI. Codeberg Pages custom
-  domains use an unproxied CNAME, currently `modde -> caniko.github.io`
-  in `/data/nvme0/can/canix/lib/topology/Domains.pkl`.
-- After DNS changes, run the canix DNS checks and plan/apply from
-  `/data/nvme0/can/Projects/canix`:
-  `nix build --no-link .#checks.x86_64-linux.dns-cloudflare-ddns-proxied-expression`,
-  `nix build --no-link .#checks.x86_64-linux.dns-ddns-covered-by-excludes`,
-  `nix build --no-link .#checks.x86_64-linux.dns-excludes-trace-to-ddns`,
-  then `XDG_RUNTIME_DIR=/run/user/$(id -u) nix run .#dns-plan-local -- --doit`.
+- [`.github/workflows/pages.yaml`](.github/workflows/pages.yaml) builds and
+  deploys the live site to GitHub Pages on pushes to `trunk` or manual
+  `workflow_dispatch`.
+- `nix build .#site` must produce `.domains` with exactly `modde.tartanoglu.com`.
+- Declare DNS in canix (`lib/topology/Domains.pkl`, unproxied CNAME
+  `modde -> caniko.github.io`), not by hand in the Cloudflare UI, and run the
+  canix DNS checks and plan/apply workflow after DNS changes.
 
 Validate a Pages deployment with:
 
 ```sh
 nix build .#site
 grep -qx 'modde.tartanoglu.com' result/.domains
-nix run .#deploy-pages
-git ls-remote --heads origin pages
 curl -fsSI https://modde.tartanoglu.com/
 curl -fsSI https://modde.tartanoglu.com/docs/
 ```
@@ -290,29 +280,27 @@ publish a hotfix. After the release is out, either cherry-pick the fix back to
 
 ### Release announcements
 
-Stable tags announce after the Codeberg release is created. Prerelease tags do
-not announce. Configure these Forgejo secrets to enable announcements:
+Stable tags announce after the GitHub release is created. Prerelease tags do
+not announce. Configure these GitHub Actions secrets for announcements:
 
 - `MASTODON_TOKEN` and `MASTODON_BASE_URL`, for example `https://fosstodon.org`
 - `MATRIX_TOKEN`, `MATRIX_HOMESERVER`, and `MATRIX_ROOM`
 
-When any of those secrets are absent, CI logs a skip and keeps the release
-running. The announcement body includes the Codeberg release URL and the first
-five lines from the matching `CHANGELOG.md` section.
+Missing Mastodon or Matrix settings fail the announcement step. The
+announcement body contains the release version and GitHub release URL.
 
 ### Yank / withdraw a release
 
-Use this drill when a published stable release must be pulled. Announce the
-withdrawal first if users may already have downloaded artifacts.
+To withdraw a published stable release, announce the withdrawal first if users
+may have downloaded artifacts.
 
 ```sh
 VERSION=0.2.1
 ```
 
-- crates.io: `cargo yank --version "$VERSION" -p modde`; repeat for every published crate at that version.
-- Codeberg release: delete or mark the release draft-only from the Codeberg UI, then delete the tag only if the tag itself is invalid: `git push origin ":refs/tags/${VERSION}"`.
+- GitHub release: remove the release with GitHub's **Delete release** action, then delete the tag only if the tag itself is invalid: `git push origin ":refs/tags/${VERSION}"`.
 - Homebrew tap: in `caniko/homebrew-modde`, revert the formula bump commit with `git revert <commit> && git push`.
-- Debian / Ubuntu apt (once the channel is live): publish a corrected stable release to `https://modde.rs/apt/`, or temporarily remove the affected `.deb` entries from the served APT tree and force-push the rebuilt `pages` branch.
+- Debian / Ubuntu apt (once the channel is live): publish a corrected stable release to `https://apt.modde.tartanoglu.com/`, or temporarily remove the affected `.deb` entries from the served APT tree and force-push the rebuilt `pages` branch.
 - AUR: revert the affected package repo commit and push. Use `git push --force-with-lease` only if the bad commit must disappear from the AUR history.
 - winget: comment `Withdrawn: modde ${VERSION}` on the generated PR and close it. If merged, open a removal/revert PR in `microsoft/winget-pkgs`.
 - Scoop: revert the bucket manifest bump in `caniko/scoop-modde` and push.
@@ -324,26 +312,24 @@ withdrawn version and points to the fixed follow-up release.
 
 ### Supply-chain checks
 
-The release path carries two supply-chain gates that contributors should expect
-to interact with:
+Releases have two supply-chain gates:
 
-- **`cargo deny` runs on every PR and on release.** CI runs
-  `cargo deny check` (advisories, bans, sources, licenses) as a parallel CI job,
-  and the release workflow runs
-  `cargo deny check -W unmaintained advisories bans sources licenses`
-  before building. A known-vulnerable dependency fails the release; the only
-  escape is an explicit, commented `[advisories].ignore` entry in `deny.toml`
-  documenting the temporary exception. Keep vulnerability advisories denied and
-  `unmaintained = "warn"` so routine unmaintained-transitive warnings do not
-  block PRs.
+- **`cargo deny` runs on release and locally.** Run `cargo deny check` locally
+  (advisories, bans, sources, licenses); the release workflow runs
+  `cargo deny check -W unmaintained advisories bans sources licenses` before
+  building (it is not a separate per-PR CI job). A known-vulnerable dependency
+  fails the release; the only escape is an explicit, commented
+  `[advisories].ignore` entry in `deny.toml` documenting the temporary
+  exception. Keep vulnerability advisories denied and `unmaintained = "warn"`
+  so routine unmaintained-transitive warnings do not block releases.
 - **SBOMs ship with every release.** The release generates both a CycloneDX JSON
   SBOM (`modde-<version>.cdx.json`) and an SPDX 2.3 JSON SBOM
   (`modde-<version>.spdx.json`) from the workspace `Cargo.lock`, uploads both to
-  the Codeberg release, lists them in `SHA256SUMS.txt`, and signs/attests them
-  with the same Sigstore step as the binaries. The human-readable
-  `THIRD_PARTY_LICENSES.html` continues to ship alongside them. Consuming and
-  scanning the SBOMs (grype / osv-scanner) is documented in
-  [SECURITY.md](SECURITY.md).
+  the GitHub release, and covers them in the signed `SHA256SUMS.txt` manifest
+  (neither SBOM receives an individual Sigstore signature or attestation).
+  `THIRD_PARTY_LICENSES.html` is generated during the build but not uploaded to
+  the GitHub release. Consuming and scanning the SBOMs (grype / osv-scanner) is
+  documented in [SECURITY.md](SECURITY.md).
 
 ## License
 
