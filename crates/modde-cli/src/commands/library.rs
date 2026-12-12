@@ -772,17 +772,23 @@ async fn play_prepared(
         launch::prepare_observed(game, &settings, &games, boundary.as_deref(), &observer)?;
     if let Some(profile) = &profile {
         if !options.no_deploy {
+            let install = game
+                .install_path
+                .as_deref()
+                .context("installation missing")?;
             session.deployment_started = true;
             session.save()?;
             super::deploy::handle_at(
                 Some(profile.name.clone()),
                 Some(profile.game_id.to_string()),
                 true,
-                game.install_path.as_deref(),
+                Some(install),
                 false,
                 session.prefix.as_deref(),
             )
             .await?;
+            modde_games::tools::graphics::maintenance::verify_after_deploy(install)
+                .context("Graphics verification failed after profile deployment")?;
         }
         let profile_id = profile.id.context("profile has no database ID")?;
         if !options.saves.no_switch

@@ -378,6 +378,7 @@ pub(super) fn foreign_paths(root: &Path, dir: &Path, tool: &str) -> Result<BTree
     Ok(state
         .files
         .iter()
+        .chain(&state.loader)
         .chain(state.preset.iter().flat_map(|preset| &preset.files))
         .filter(|(_, file)| file.tool != tool)
         .filter_map(|(path, _)| root.join(path).strip_prefix(dir).ok().map(key))
@@ -783,6 +784,20 @@ pub async fn apply_tool(
 /// restore hooks must not replace these with copies from a mod deployment.
 pub fn reserved_paths(root: &Path, dir: &Path) -> Result<BTreeSet<String>> {
     foreign_paths(root, dir, "")
+}
+
+/// A root overlay can contain both mods and executable-directory files. Check
+/// the entire overlay before deploying any of it, including case aliases.
+pub(crate) fn check_root_overlay(staging: &Path, install: &Path) -> Result<()> {
+    for path in reserved_paths(install, install)? {
+        let staged = modde_core::fs::case_match_path(staging, Path::new(&path))?;
+        match staged.symlink_metadata() {
+            Ok(_) => bail!("Profile conflicts with managed graphics file: {path}"),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
 }
 
 /// Register existing files without treating them as disposable on revert.

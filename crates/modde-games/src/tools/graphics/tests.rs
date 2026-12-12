@@ -87,6 +87,66 @@ async fn update_keeps_first_backup_and_revert_refuses_user_edits() {
     fs::remove_dir_all(storage(root).unwrap()).unwrap();
 }
 
+#[cfg(all(unix, feature = "witcher3"))]
+#[tokio::test]
+async fn witcher_overlay_cannot_replace_a_managed_proxy_before_launch() {
+    use super::maintenance::verify_after_deploy;
+    use crate::traits::GamePlugin;
+    use crate::witcher3::WITCHER3;
+
+    let game = tempfile::tempdir().unwrap();
+    let src = tempfile::tempdir().unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let root = game.path();
+    let bin = root.join("bin/x64");
+    fs::create_dir_all(&bin).unwrap();
+    let db = ModdeDb::open_memory().await.unwrap();
+    let id = GameId::from("witcher3");
+    let mut context =
+        super::ToolGameContext::from_parts("witcher3", "Witcher", Some(root.into()), None);
+    context.executable_dir = Some(bin.clone());
+    let mut config = source(src.path());
+    apply_tool(
+        &db,
+        &id,
+        root,
+        Some(&context),
+        &mut config,
+        "apply",
+        |_, _| Ok(()),
+    )
+    .await
+    .unwrap();
+
+    let proxy = bin.join("dxgi.dll");
+    let staged = staging.path().join("bin/x64");
+    fs::create_dir_all(&staged).unwrap();
+    fs::write(staged.join("extra.dll"), b"unrelated").unwrap();
+    for name in ["dxgi.dll", "DXGI.DLL"] {
+        fs::write(staged.join(name), b"profile").unwrap();
+        let error = WITCHER3
+            .deploy_to_install(staging.path(), root)
+            .unwrap_err();
+        assert!(error.to_string().contains("bin/x64/dxgi.dll"), "{error}");
+        assert!(!bin.join("extra.dll").exists());
+        assert!(!proxy.is_symlink());
+        assert_eq!(fs::read(&proxy).unwrap(), b"new proxy");
+        fs::remove_file(staged.join(name)).unwrap();
+    }
+    WITCHER3.deploy_to_install(staging.path(), root).unwrap();
+    assert_eq!(fs::read(bin.join("extra.dll")).unwrap(), b"unrelated");
+    verify_after_deploy(root).unwrap();
+
+    // A later hook can still change a file outside the staged overlay.
+    fs::write(&proxy, b"changed").unwrap();
+    assert!(verify_after_deploy(root).is_err());
+    fs::remove_file(&proxy).unwrap();
+    assert!(verify_after_deploy(root).is_err());
+    std::os::unix::fs::symlink(src.path().join("dxgi.dll"), &proxy).unwrap();
+    assert!(verify_after_deploy(root).is_err());
+    fs::remove_dir_all(storage(root).unwrap()).unwrap();
+}
+
 #[tokio::test]
 async fn adoption_keeps_originals_and_cannot_claim_a_reshade_proxy() {
     let game = tempfile::tempdir().unwrap();

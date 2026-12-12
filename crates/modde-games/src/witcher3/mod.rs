@@ -183,6 +183,7 @@ impl GamePlugin for Witcher3Game {
             .iter()
             .any(|root| staging.join(root).exists())
         {
+            crate::tools::graphics::check_root_overlay(staging, install)?;
             modde_core::fs::deploy_symlinks(staging, install)
         } else {
             let target = self.mod_root(install)?;

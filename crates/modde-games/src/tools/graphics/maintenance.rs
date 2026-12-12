@@ -290,6 +290,29 @@ fn optiscaler_update(
     Some(config)
 }
 
+fn committed_state(dir: &Path) -> Result<State> {
+    ensure!(
+        !dir.join("pending.json").try_exists()?,
+        "Recover the pending graphics transaction first"
+    );
+    read_state(&dir.join("state.json"))
+}
+
+/// Deployment hooks and patchers can change files after launch preparation.
+/// Recheck the live stack without attempting repairs or upgrades.
+pub fn verify_after_deploy(root: &Path) -> Result<()> {
+    let dir = storage(root)?;
+    if !dir.try_exists()? {
+        return Ok(());
+    }
+    let _guard = graphics_lock(&dir)?;
+    let state = committed_state(&dir)?;
+    if let Some(file) = drift(root, &dir, &state)?.first() {
+        anyhow::bail!("Missing managed graphics file: {}", file.dest.display());
+    }
+    Ok(())
+}
+
 /// The dashboard is local-only. Preview resolves releases but downloads no payloads.
 pub async fn maintain(db: &ModdeDb, id: &str, root: &Path, mode: Mode) -> Result<Dashboard> {
     let root = root.canonicalize()?;
@@ -331,11 +354,7 @@ async fn maintain_installation(
     } else {
         None
     };
-    ensure!(
-        !dir.join("pending.json").try_exists()?,
-        "Recover the pending graphics transaction first"
-    );
-    let state = read_state(&dir.join("state.json"))?;
+    let state = committed_state(&dir)?;
     let enrolled = |config: &ToolConfig| {
         automatic(config, &root) && state.files.values().any(|file| file.tool == config.tool_id)
     };
