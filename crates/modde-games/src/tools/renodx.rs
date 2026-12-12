@@ -1,5 +1,5 @@
 //! The snapshot index supplies compatibility data. Only pins in modde can
-//! authorize automatic deployment of a game-specific `RenoDX` binary.
+//! authorize a game-specific `RenoDX` snapshot.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -29,17 +29,24 @@ struct Asset {
     digest: Option<String>,
 }
 
+fn is_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 impl Asset {
     fn sha256(&self) -> Result<&str> {
         self.digest
             .as_deref()
             .and_then(|d| d.strip_prefix("sha256:"))
-            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .filter(|s| is_sha256(s))
             .context("RenoDX release asset has no SHA-256 digest")
     }
 
-    async fn fetch(&self, client: &Client, limit: u64) -> Result<Vec<u8>> {
-        let expected = self.sha256()?;
+    fn trusted_digest(&self, app: &str) -> Result<&'static str> {
+        verify_pin(app, &self.name, self.sha256()?)
+    }
+
+    async fn fetch(&self, client: &Client, limit: u64, expected: &str) -> Result<Vec<u8>> {
         ensure!(
             self.size > 0 && self.size <= limit,
             "invalid RenoDX asset size"
@@ -184,7 +191,9 @@ async fn catalog(app: &str, automatic: bool) -> Result<(Client, Vec<Asset>)> {
         .find(|a| a.name == "games-index.json")
         .context("RenoDX snapshot has no games index")?;
     let names = matching_names(
-        &index.fetch(&client, 8 * 1024 * 1024).await?,
+        &index
+            .fetch(&client, 8 * 1024 * 1024, index.sha256()?)
+            .await?,
         app,
         automatic,
     )?;
@@ -196,11 +205,12 @@ async fn catalog(app: &str, automatic: bool) -> Result<(Client, Vec<Asset>)> {
     Ok((client, assets))
 }
 
-/// Return only snapshot artifacts explicitly associated with this game.
+/// Return only pinned snapshot artifacts associated with this game.
 pub async fn list(app: &str) -> Result<Vec<ToolReleaseAsset>> {
     let (_, assets) = catalog(app, false).await?;
     Ok(assets
         .into_iter()
+        .filter(|asset| asset.trusted_digest(app).is_ok())
         .map(|a| ToolReleaseAsset {
             download_url: format!("{ASSETS}{}", a.name),
             name: a.name,
@@ -223,16 +233,47 @@ pub fn clear_automatic(settings: &mut serde_json::Value) {
 pub struct Selection {
     client: Client,
     asset: Asset,
+    digest: &'static str,
 }
 
 impl Selection {
+    fn new(client: Client, app: &str, asset: Asset) -> Result<Self> {
+        let digest = asset.trusted_digest(app)?;
+        Ok(Self {
+            client,
+            asset,
+            digest,
+        })
+    }
+
     #[must_use]
     pub fn name(&self) -> &str {
         &self.asset.name
     }
 
     pub async fn download(self, arch: &str) -> Result<PathBuf> {
-        cache(&self.client, &self.asset, arch).await
+        ensure!(
+            architecture(&self.asset.name) == Some(arch),
+            "RenoDX architecture mismatch"
+        );
+        let dir = modde_core::paths::modde_data_dir()
+            .join(CACHE)
+            .join(self.digest);
+        let dest = dir.join(&self.asset.name);
+        if dest.is_file() && super::graphics::hash(&dest)? == self.digest {
+            validate(&dest, arch)?;
+            return Ok(dest);
+        }
+        let content = self
+            .asset
+            .fetch(&self.client, MAX_ADDON, self.digest)
+            .await?;
+        fs::create_dir_all(&dir)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
+        tmp.write_all(&content)?;
+        check_machine(tmp.path(), arch)?;
+        tmp.persist(&dest)?;
+        Ok(dest)
     }
 }
 
@@ -281,37 +322,50 @@ fn pinned_digest(app: &str, name: &str) -> Result<&'static str> {
     })
 }
 
-fn verify_pin(app: &str, name: &str, digest: &str) -> Result<()> {
+fn verify_pin(app: &str, name: &str, digest: &str) -> Result<&'static str> {
     let expected = pinned_digest(app, name)?;
     ensure!(
         digest == expected,
         "RenoDX SHA-256 mismatch for {name}; update modde before upgrading"
     );
-    Ok(())
+    Ok(expected)
 }
 
-pub(super) fn verify_automatic_file(
+const CACHE: &str = "tools/renodx";
+
+pub(super) fn snapshot_path(config: &super::ToolConfig) -> Option<&Path> {
+    let selected = config.get_str("renodx_addon").filter(|p| !p.is_empty())?;
+    let path = Path::new(selected);
+    // Explicit downloads clear the automatic flag. Recognize their cache layout
+    // even for selections saved before a change of data directory.
+    if config.get_str("_auto_renodx") == Some(selected) {
+        return Some(path);
+    }
+    let dir = path.parent()?;
+    (dir.parent()?.ends_with(CACHE) && is_sha256(dir.file_name()?.to_str()?)).then_some(path)
+}
+
+pub(super) fn verify_snapshot_file(
     game: Option<&str>,
     config: &super::ToolConfig,
     path: &Path,
     digest: &str,
 ) -> Result<()> {
-    let Some(auto) = config.get_str("_auto_renodx") else {
+    let Some(snapshot) = snapshot_path(config) else {
         return Ok(());
     };
-    if config.get_str("renodx_addon") != Some(auto)
-        || path.file_name() != Path::new(auto).file_name()
-    {
+    if path.file_name() != snapshot.file_name() {
         return Ok(());
     }
     let app = game
         .and_then(single_player_app)
-        .context("No verified game for automatic RenoDX")?;
+        .context("No verified game for RenoDX snapshot")?;
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .context("invalid RenoDX filename")?;
-    verify_pin(app, name, digest)
+    verify_pin(app, name, digest)?;
+    Ok(())
 }
 
 /// Only automatically select a unique, stable, game-specific single-player add-on.
@@ -323,8 +377,7 @@ pub async fn automatic(game: &str, arch: &str) -> Result<Option<Selection>> {
     let Some(asset) = unique_asset(assets, arch) else {
         return Ok(None);
     };
-    verify_pin(app, &asset.name, asset.sha256()?)?;
-    Ok(Some(Selection { client, asset }))
+    Selection::new(client, app, asset).map(Some)
 }
 
 /// Cache one explicitly selected, verified snapshot. Never run the downloaded code.
@@ -333,35 +386,13 @@ pub async fn download(app: &str, name: &str, arch: &str) -> Result<PathBuf> {
         architecture(name) == Some(arch),
         "expected renodx-*.addon{arch}"
     );
+    pinned_digest(app, name)?;
     let (client, assets) = catalog(app, false).await?;
     let asset = assets
-        .iter()
+        .into_iter()
         .find(|a| a.name == name)
         .context("no matching RenoDX snapshot for this game")?;
-    cache(&client, asset, arch).await
-}
-
-async fn cache(client: &Client, asset: &Asset, arch: &str) -> Result<PathBuf> {
-    ensure!(
-        architecture(&asset.name) == Some(arch),
-        "RenoDX architecture mismatch"
-    );
-    let digest = asset.sha256()?;
-    let dir = modde_core::paths::modde_data_dir()
-        .join("tools/renodx")
-        .join(digest);
-    let dest = dir.join(&asset.name);
-    if dest.is_file() && super::graphics::hash(&dest)? == digest {
-        validate(&dest, arch)?;
-        return Ok(dest);
-    }
-    let content = asset.fetch(client, MAX_ADDON).await?;
-    fs::create_dir_all(&dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
-    tmp.write_all(&content)?;
-    check_machine(tmp.path(), arch)?;
-    tmp.persist(&dest)?;
-    Ok(dest)
+    Selection::new(client, app, asset)?.download(arch).await
 }
 
 #[cfg(test)]
@@ -400,7 +431,7 @@ mod tests {
             size: 18,
             digest: Some(format!("sha256:{replacement}")),
         };
-        assert!(super::verify_pin("1091500", name, asset.sha256().unwrap()).is_err());
+        assert!(asset.trusted_digest("1091500").is_err());
         let trusted = super::pinned_digest("1091500", name).unwrap();
         assert!(super::verify_pin("292030", name, trusted).is_err());
         assert!(super::verify_pin("1091500", "renodx-cp2077.addon32", trusted).is_err());

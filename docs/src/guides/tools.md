@@ -255,7 +255,7 @@ modde tool revert reshade --game cyberpunk2077
 
 On Linux, setup checks the current HDR signal on every enabled display. Monitor capability alone isn't enough. If all outputs use HDR and a known single-player game has exactly one stable RenoDX match for its architecture, an upgrade installs that add-on and the full ReShade build. Modde sets `PROTON_ENABLE_HDR=1` for that game while HDR output is active. Setup doesn't change desktop or monitor settings.
 
-Automatic RenoDX selection also requires a trusted hash for that game and filename in modde. If a snapshot changes, modde won't install the replacement until a modde update includes its hash. Explicit snapshot downloads use the GitHub release digest instead.
+Every RenoDX snapshot, including one you select with `--asset`, must match the SHA-256 hash modde ships for that game and filename. If the upstream file changes, modde won't install the replacement until a modde update includes its hash.
 
 SDR, mixed or unreadable outputs select standard ReShade. Run `--upgrade` again after changing displays to update the selection. This removes a previously automatic add-on but preserves a manually selected one and its full add-on build.
 
@@ -273,7 +273,9 @@ modde tool renodx --game cyberpunk2077 --asset renodx-cp2077.addon64
 modde tool apply reshade --game cyberpunk2077
 ```
 
-The first command lists snapshot assets for the game's Steam ID. The second verifies the selected download against the GitHub release digest and sets `renodx_addon`. If there's no match, supply a compatible local file instead. Apply checks the architecture and copies the add-on beside the proxy. Revert removes both together.
+The first command lists pinned snapshots for the game's Steam ID. The second verifies the download and sets `renodx_addon`. Apply checks the architecture and verifies the snapshot again before installing it beside the proxy. Revert removes both together.
+
+If there's no match, you can set `renodx_addon` to a local file you trust. Modde checks its architecture but doesn't require a snapshot hash.
 
 ### Apply / revert
 

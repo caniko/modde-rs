@@ -94,7 +94,7 @@ fn verify_payload(
             if let Some(expected) = reshade::proxy_digest(config, path)? {
                 ensure!(digest == expected, "ReShade proxy SHA-256 mismatch");
             }
-            super::renodx::verify_automatic_file(game, config, path, digest)?;
+            super::renodx::verify_snapshot_file(game, config, path, digest)?;
         }
         "optiscaler" if config.get_str("_auto_release").is_some() => {
             optiscaler::managed::verify_file(config, path, digest)?;

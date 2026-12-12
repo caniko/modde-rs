@@ -328,7 +328,7 @@ async fn maintain_installation(
         {
             report.rollback.insert(config.tool_id.clone());
         }
-        if (config.tool_id == "reshade" && auto_shade)
+        if (config.tool_id == "reshade" && (auto_shade || renodx::snapshot_path(config).is_some()))
             || (config.tool_id == "optiscaler" && auto_opti)
         {
             let tool = config.tool_id.as_str();

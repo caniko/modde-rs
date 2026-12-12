@@ -391,6 +391,52 @@ fn reshade_setup_uses_optiscaler_without_replacing_its_proxy() {
 }
 
 #[test]
+fn renodx_rejects_cross_game_selection_and_rechecks_manual_snapshot_at_apply() {
+    let (fx, install) = sandbox();
+    let source = fx.root().join("local");
+    std::fs::create_dir(&source).unwrap();
+    let dll = windows_binary(0x8664, true);
+    std::fs::write(source.join("ReShade64.dll"), dll).unwrap();
+    ok(&tool(
+        &fx,
+        &[
+            "configure",
+            "reshade",
+            "--",
+            &format!("source_dir={}", source.display()),
+            "addon_support=true",
+        ],
+    ));
+    let error = err(&tool(
+        &fx,
+        &["renodx", "--asset", "renodx-fallout4.addon64"],
+    ));
+    assert!(error.contains("No trusted RenoDX build"), "{error}");
+
+    // A prior explicit selection has no automatic flag. Even a valid PE in a
+    // cache directory named after its actual digest must match the shipped pin.
+    let dir = fx
+        .data_dir()
+        .join("tools/renodx")
+        .join(modde_core::hash::sha256_hex(&dll));
+    std::fs::create_dir_all(&dir).unwrap();
+    let addon = dir.join("renodx-cp2077.addon64");
+    std::fs::write(&addon, dll).unwrap();
+    ok(&tool(
+        &fx,
+        &[
+            "configure",
+            "reshade",
+            "--",
+            &format!("renodx_addon={}", addon.display()),
+        ],
+    ));
+    let error = err(&tool(&fx, &["apply", "reshade"]));
+    assert!(error.contains("RenoDX SHA-256 mismatch"), "{error}");
+    assert_eq!(files_under(&install.join("bin/x64")).len(), 0);
+}
+
+#[test]
 fn renodx_requires_matching_full_addon_build_and_reverts_with_reshade() {
     let (fx, install) = sandbox();
     let source = fx.root().join("local");
