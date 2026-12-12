@@ -1,6 +1,7 @@
 use super::*;
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
+use std::path::Path;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -285,6 +286,7 @@ async fn authored_files_downloader_assembles_parts() {
         "Test List.wabbajack_abc",
         &format!("{base_url}/authored_files"),
         temp.path(),
+        Some(xxhash_rust::xxh64::xxh64(b"hello world", 0)),
     )
     .await
     .unwrap();
@@ -300,7 +302,8 @@ async fn authored_files_downloader_assembles_parts() {
 
 #[tokio::test]
 async fn download_wabbajack_file_uses_chunked_authored_download_page_url() {
-    let (base_url, request_count) = start_authored_files_test_server();
+    let zip = test_zip();
+    let (base_url, request_count) = start_authored_files_test_server_with_payload(zip.clone());
     let temp = tempfile::tempdir().unwrap();
     let client = reqwest::Client::new();
     let url = format!("{base_url}/authored_files/download/Test%20List.wabbajack_abc");
@@ -308,14 +311,72 @@ async fn download_wabbajack_file_uses_chunked_authored_download_page_url() {
     let path = download_wabbajack_file(&client, &url, temp.path())
         .await
         .unwrap();
-
     let bytes = tokio::fs::read(&path).await.unwrap();
     assert_eq!(
         path.file_name().and_then(|name| name.to_str()),
         Some("Test List.wabbajack")
     );
-    assert_eq!(bytes, b"hello world");
+    assert_eq!(bytes, zip);
     assert_eq!(request_count.load(Ordering::SeqCst), 3);
+}
+
+fn test_zip() -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zip.start_file("modlist", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"{}").unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
+#[tokio::test]
+async fn authored_cdn_html_falls_back_to_parts_and_preserves_dest_on_bad_hash() {
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path},
+    };
+
+    let server = MockServer::start().await;
+    let base = "/test%20list.wabbajack_uuid";
+    let zip = test_zip();
+    for (suffix, status, body) in [
+        ("", 200, b"<html>not a zip</html>".as_slice()),
+        ("/parts/0", 200, &zip[..2]),
+        ("/parts/1", 200, &zip[2..]),
+        ("/parts/2", 404, b"".as_slice()),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("{base}{suffix}")))
+            .respond_with(ResponseTemplate::new(status).set_body_bytes(body.to_vec()))
+            .expect(2)
+            .mount(&server)
+            .await;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let dest = temp.path().join("test list.wabbajack");
+    std::fs::write(&dest, b"existing").unwrap();
+    let url = reqwest::Url::parse(&format!("{}{base}", server.uri())).unwrap();
+    let client = reqwest::Client::new();
+    let hash = xxhash_rust::xxh64::xxh64(&zip, 0);
+    let err = package::download_package(
+        &client,
+        url.clone(),
+        temp.path(),
+        Some(hash ^ 1),
+        true,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("hash mismatch"));
+    assert_eq!(std::fs::read(&dest).unwrap(), b"existing");
+
+    assert_eq!(
+        package::download_package(&client, url, temp.path(), Some(hash), true, None)
+            .await
+            .unwrap(),
+        dest
+    );
+    assert_eq!(std::fs::read(dest).unwrap(), zip);
 }
 
 #[tokio::test]
@@ -401,6 +462,7 @@ async fn hm_snippet_preserves_original_authored_files_url() {
         &authored_files_munged_name(selected_url).unwrap(),
         &format!("{base_url}/authored_files"),
         temp.path(),
+        Some(xxhash_rust::xxh64::xxh64(b"hello world", 0)),
     )
     .await
     .unwrap();
@@ -414,6 +476,10 @@ async fn hm_snippet_preserves_original_authored_files_url() {
 }
 
 fn start_authored_files_test_server() -> (String, Arc<AtomicUsize>) {
+    start_authored_files_test_server_with_payload(b"hello world".to_vec())
+}
+
+fn start_authored_files_test_server_with_payload(payload: Vec<u8>) -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let request_count = Arc::new(AtomicUsize::new(0));
@@ -432,21 +498,35 @@ fn start_authored_files_test_server() -> (String, Arc<AtomicUsize>) {
             thread_count.fetch_add(1, Ordering::SeqCst);
             match path {
                 "/authored_files/download/Test%20List.wabbajack_abc" => {
-                    let body = r#"
+                    let size = payload.len();
+                    let remaining = size - 5;
+                    let body = format!(
+                        r#"
                             <script>
                               const MUNGED_NAME = "Test List.wabbajack_abc";
                               const FILE_NAME = "Test List.wabbajack";
-                              const FILE_SIZE_BYTES = 11;
-                              const PARTS = [{"Size":5,"Offset":0,"Hash":"a","Index":0},{"Size":6,"Offset":5,"Hash":"b","Index":1}];
+                              const FILE_SIZE_BYTES = {size};
+                              const PARTS = [{{"Size":5,"Offset":0,"Hash":"a","Index":0}},{{"Size":{remaining},"Offset":5,"Hash":"b","Index":1}}];
                             </script>
-                        "#;
+                        "#
+                    );
                     write_response(&mut stream, "200 OK", "text/html", body.as_bytes());
                 }
                 "/authored_files/Test%20List.wabbajack_abc/parts/0" => {
-                    write_response(&mut stream, "200 OK", "application/octet-stream", b"hello");
+                    write_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/octet-stream",
+                        &payload[..5],
+                    );
                 }
                 "/authored_files/Test%20List.wabbajack_abc/parts/1" => {
-                    write_response(&mut stream, "200 OK", "application/octet-stream", b" world");
+                    write_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/octet-stream",
+                        &payload[5..],
+                    );
                 }
                 _ => write_response(&mut stream, "404 Not Found", "text/plain", b"not found"),
             }

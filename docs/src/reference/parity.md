@@ -51,7 +51,7 @@ Depth varies by game. `Done` titles are the strongest end-to-end paths; `Partial
 | Fallout 76 | `Partial` | VFS, plugin handling, and BA2 scanning exist; saves are effectively server-side and only lightly represented locally. |
 | Starfield | `Partial` | Game plugin, plugin handling, VFS, diagnostics, and `.sfs` save capture exist; record-level save-contamination gating does not. |
 | Stellar Blade | `Partial` | UE4/UE5-style deployment, scanning, conflicts, OptiScaler integration, and local save tracking are present, below the Bethesda/Cyberpunk depth. |
-| Baldur's Gate 3, Stardew Valley, Fallout: New Vegas, Oblivion, Oblivion Remastered, Bannerlord, The Witcher 3, Subnautica 2 | `Partial` | Engine-appropriate deployment, scanning, conflict classification, and save tracking ship; depth and game-specific polish are still maturing. |
+| Baldur's Gate 3, Stardew Valley, Fallout: New Vegas, Oblivion, Oblivion Remastered, Bannerlord, The Witcher 3, Subnautica 2, Death Stranding Director's Cut | `Partial` | Engine-appropriate deployment, scanning, conflict classification, and save tracking ship; depth and game-specific polish are still maturing. |
 
 See [Supported games](../games/supported-games.md) for the full per-game table, IDs, and per-game guides.
 

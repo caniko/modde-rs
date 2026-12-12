@@ -17,6 +17,7 @@ pub(super) fn command_mutates_state(cmd: &Commands) -> bool {
         ),
         // Pure read paths.
         Commands::Dev { .. }
+        | Commands::Mcp
         | Commands::Detect
         | Commands::Diagnostics { .. }
         | Commands::Doctor {

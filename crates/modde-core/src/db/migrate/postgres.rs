@@ -189,6 +189,9 @@ CREATE TABLE IF NOT EXISTS profile_patcher_stages (
     updated_at    TEXT NOT NULL DEFAULT (to_char(now(), 'YYYY-MM-DD HH24:MI:SS')),
     UNIQUE(profile_id, name)
 );
+ALTER TABLE profile_patcher_stages ADD COLUMN IF NOT EXISTS last_cache_key TEXT;
+ALTER TABLE profile_patcher_stages ADD COLUMN IF NOT EXISTS last_success_at TEXT;
+ALTER TABLE profile_patcher_stages ADD COLUMN IF NOT EXISTS timeout_seconds BIGINT NOT NULL DEFAULT 1800;
 
 CREATE TABLE IF NOT EXISTS crash_logs (
     id              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

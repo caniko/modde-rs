@@ -104,7 +104,7 @@ pub(super) fn dispatch_async(cli: Cli) -> Result<()> {
                     Box::pin(commands::bisect::handle_run(session_id)).await?;
                 }
                 BisectAction::Retry { session_id } => {
-                    commands::bisect::handle_retry(session_id).await?;
+                    Box::pin(commands::bisect::handle_retry(session_id)).await?;
                 }
                 BisectAction::Mark {
                     session_id,
@@ -428,6 +428,7 @@ pub(super) fn dispatch_async(cli: Cli) -> Result<()> {
             Commands::Lock { action } => commands::lockfile::handle(action).await?,
             // Already handled above
             Commands::Profile { .. }
+            | Commands::Mcp
             | Commands::Config { .. }
             | Commands::Dev { .. }
             | Commands::Scan { .. }

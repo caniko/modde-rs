@@ -5,10 +5,17 @@ pub fn backup_optiscaler_install(
     game_id: Option<&str>,
     state: &OptiScalerInstallState,
 ) -> Result<Option<PathBuf>> {
+    backup_optiscaler_install_in(&optiscaler_backup_root(game_id), state)
+}
+
+pub(super) fn backup_optiscaler_install_in(
+    root: &Path,
+    state: &OptiScalerInstallState,
+) -> Result<Option<PathBuf>> {
     if state.recognized_files.is_empty() {
         return Ok(None);
     }
-    let backup_dir = optiscaler_backup_root(game_id).join(timestamp_slug());
+    let backup_dir = root.join(timestamp_slug());
     for file in &state.recognized_files {
         let src = state.executable_dir.join(&file.rel_path);
         let dst = backup_dir.join(&file.rel_path);
@@ -56,25 +63,46 @@ pub fn latest_optiscaler_backup(game_id: Option<&str>) -> Option<PathBuf> {
 }
 
 pub fn restore_latest_optiscaler_backup(game_id: &str, game_dir: &Path) -> Result<PathBuf> {
-    let backup = latest_optiscaler_backup(Some(game_id))
-        .ok_or_else(|| anyhow::anyhow!("no OptiScaler backup found for {game_id}"))?;
-    let executable_dir = crate::resolve_game_plugin(game_id)
-        .map(|plugin| plugin.executable_dir(game_dir))
-        .unwrap_or_else(|| game_dir.to_path_buf());
+    let executable_dir = super::paths::game_executable_dir(game_id, game_dir)?;
+    let backup = backup_for_executable(game_id, &executable_dir)
+        .ok_or_else(|| anyhow::anyhow!("no OptiScaler backup for {}", executable_dir.display()))?;
     restore_dir_contents(&backup, &executable_dir)?;
     Ok(backup)
 }
 
+pub(super) fn backup_for_executable(game_id: &str, executable_dir: &Path) -> Option<PathBuf> {
+    backup_for_executable_in(&optiscaler_backup_root(Some(game_id)), executable_dir)
+}
+
+pub(super) fn backup_for_executable_in(root: &Path, executable_dir: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let manifest: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(path.join("modde-optiscaler-backup.json")).ok()?,
+            )
+            .ok()?;
+            (manifest.get("executable_dir")?.as_str()? == executable_dir.to_str()?).then_some(path)
+        })
+        .max()
+}
+
 pub(super) fn optiscaler_backup_root(game_id: Option<&str>) -> PathBuf {
-    modde_core::paths::modde_data_dir()
+    optiscaler_backup_root_in(&modde_core::paths::modde_data_dir(), game_id)
+}
+
+pub(super) fn optiscaler_backup_root_in(data_dir: &Path, game_id: Option<&str>) -> PathBuf {
+    data_dir
         .join("tool-backups")
         .join("optiscaler")
         .join(game_id.unwrap_or("_unknown"))
 }
 
-pub(super) fn timestamp_slug() -> String {
-    let secs = std::time::SystemTime::now()
+fn timestamp_slug() -> String {
+    let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs());
-    format!("{secs}-{}", std::process::id())
+        .map_or(0, |duration| duration.as_nanos());
+    format!("{nanos}-{}", std::process::id())
 }

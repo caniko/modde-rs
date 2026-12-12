@@ -9,6 +9,7 @@ NixOS-native game mod manager
 Usage: modde [OPTIONS] <COMMAND>
 
 Commands:
+  mcp         Serve the mod manager over MCP stdio
   library     Owned game catalogue and saved per-installation launch settings
   profile     Manage profiles
   lock        Export, sign, verify, and import portable modde.lock files

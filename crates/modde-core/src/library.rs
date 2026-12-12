@@ -273,22 +273,36 @@ pub fn installation_id(entitlement: &str, path: &Path) -> String {
 /// Advisory resource lock. Never unlink a lock file: that would permit two
 /// processes to lock different inodes for the same resource.
 pub fn lock_file(path: &Path) -> Result<File> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)?;
+    let file = open_lock_file(path)?;
     file.try_lock()
         .map_err(|_| anyhow::anyhow!("resource is busy: {}", path.display()))?;
     Ok(file)
 }
 
+pub(crate) fn lock_file_blocking(path: &Path) -> Result<File> {
+    let file = open_lock_file(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
+fn open_lock_file(path: &Path) -> Result<File> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    Ok(OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?)
+}
+
 pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    let parent = path.parent().context("JSON path has no parent")?;
+    atomic_write(path, &serde_json::to_vec_pretty(value)?)
+}
+
+pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> Result<()> {
+    let parent = path.parent().context("output path has no parent")?;
     std::fs::create_dir_all(parent)?;
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random).map_err(|error| anyhow::anyhow!("random filename: {error}"))?;
@@ -302,7 +316,7 @@ pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
     }
     let result = (|| -> Result<()> {
         let mut file = options.open(&temporary)?;
-        file.write_all(&serde_json::to_vec_pretty(value)?)?;
+        file.write_all(contents)?;
         file.sync_all()?;
         drop(file);
         std::fs::rename(&temporary, path)?;

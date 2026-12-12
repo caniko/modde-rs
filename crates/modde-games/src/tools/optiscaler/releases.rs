@@ -86,6 +86,49 @@ pub fn optiscaler_goverlay_channel_for_tag(tag: &str) -> Option<&'static str> {
 pub async fn install_optiscaler_release_asset(tag: &str, asset_name: &str) -> Result<PathBuf> {
     let releases = list_optiscaler_releases().await?;
     let (normalized_tag, asset) = select_optiscaler_release_asset(&releases, tag, asset_name)?;
+    cache_release_asset(&normalized_tag, asset).await
+}
+
+pub(super) async fn download_selected_release(config: &mut ToolConfig) -> Result<Option<PathBuf>> {
+    let official = match config.get_str("source_mode") {
+        Some(OPTISCALER_SOURCE_OFFICIAL) => true,
+        Some(OPTISCALER_SOURCE_GOVERLAY_BUILDS) => false,
+        _ => return Ok(None),
+    };
+    let releases = if official {
+        official_optiscaler_releases().await?
+    } else {
+        goverlay_optiscaler_releases().await?
+    };
+    let tag = config.get_str("release_tag").unwrap_or("latest");
+    let normalized = normalize_optiscaler_release_tag(tag);
+    let asset_name = config.get_str("release_asset").unwrap_or("");
+    let (release, asset) = releases
+        .iter()
+        .filter(|release| {
+            if tag == "latest" {
+                optiscaler_release_matches_config(release, config)
+            } else {
+                release.tag == normalized
+            }
+        })
+        .find_map(|release| {
+            release
+                .assets
+                .iter()
+                .find(|asset| {
+                    is_installable_release_asset(&asset.name)
+                        && (asset_name.is_empty() || asset.name == asset_name)
+                })
+                .map(|asset| (release, asset))
+        })
+        .with_context(|| format!("no installable OptiScaler asset for release {tag}"))?;
+    let path = cache_release_asset(&release.tag, asset).await?;
+    apply_optiscaler_release_selection(config, &release.tag, &asset.name);
+    Ok(Some(path))
+}
+
+async fn cache_release_asset(normalized_tag: &str, asset: &ToolReleaseAsset) -> Result<PathBuf> {
     if !is_installable_release_asset(&asset.name) {
         anyhow::bail!(
             "selected asset '{}' is not a supported archive (.zip or .7z)",
@@ -93,7 +136,7 @@ pub async fn install_optiscaler_release_asset(tag: &str, asset_name: &str) -> Re
         );
     }
 
-    let cache_dir = cached_release_dir(&normalized_tag);
+    let cache_dir = cached_release_dir(normalized_tag);
     std::fs::create_dir_all(&cache_dir)
         .with_context(|| format!("failed to create {}", cache_dir.display()))?;
     let archive_path = cache_dir.join(&asset.name);

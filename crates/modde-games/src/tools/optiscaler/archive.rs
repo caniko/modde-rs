@@ -174,5 +174,14 @@ pub(super) fn optiscaler_payload_dest(
     {
         return dest_dir.join("plugins").join(OPTIPATCHER_ASSET);
     }
+    if relative_path
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|parent| {
+            parent.eq_ignore_ascii_case(std::ffi::OsStr::new(OPTISCALER_AGILITY_DIR))
+        })
+    {
+        return dest_dir.join(OPTISCALER_AGILITY_DIR).join(file_name);
+    }
     dest_dir.join(file_name)
 }

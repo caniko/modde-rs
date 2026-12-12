@@ -844,7 +844,12 @@ mod tests {
                 sample
             })
             .collect();
-        assert_eq!(benchmark_p99(&parsed.summary, &valid, 30.0).unwrap(), 16.67);
+        assert_eq!(
+            benchmark_p99(&parsed.summary, &valid, 30.0)
+                .unwrap()
+                .to_bits(),
+            16.67_f64.to_bits()
+        );
         assert!(benchmark_p99(&parsed.summary, &valid[..129], 30.0).is_err());
         let mut invalid_summary = parsed.summary;
         invalid_summary.p99_frame_time_ms = Some(0.0);
@@ -907,8 +912,10 @@ mod tests {
         assert_eq!(parsed.summary.one_percent_low_fps, Some(60.0));
         assert_eq!(parsed.samples[30].elapsed_seconds, Some(30.0));
         assert_eq!(
-            benchmark_p99(&parsed.summary, &parsed.samples, 30.0).unwrap(),
-            16.67
+            benchmark_p99(&parsed.summary, &parsed.samples, 30.0)
+                .unwrap()
+                .to_bits(),
+            16.67_f64.to_bits()
         );
         assert!(parse_capture(&csv, 130.0).is_err());
     }

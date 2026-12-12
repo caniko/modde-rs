@@ -15,6 +15,8 @@ pub mod bethesda;
 pub mod bg3;
 #[cfg(feature = "cyberpunk")]
 pub mod cyberpunk;
+#[cfg(feature = "decima")]
+pub mod decima;
 pub mod detection;
 #[cfg(feature = "gamebryo")]
 pub mod gamebryo;
@@ -25,6 +27,7 @@ pub mod library;
 #[cfg(feature = "oblivion-remastered")]
 pub mod oblivion_remastered;
 pub mod optiscaler;
+pub mod patcher;
 pub mod policies;
 pub mod registry;
 mod save_fingerprint;

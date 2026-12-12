@@ -300,45 +300,58 @@ fn optiscaler_local_setup_applies_and_reverts() {
         &fx,
         &[&["setup", "optiscaler", "--apply", "--yes"][..], &local].concat(),
     ));
-    assert!(
-        applied.contains("Applied OptiScaler (4 files)"),
-        "{applied}"
-    );
+    assert!(applied.contains("Applied OptiScaler"), "{applied}");
     assert_eq!(
         files_under(&install.join("bin/x64")),
         [
             "OptiScaler.ini",
             "amd_fidelityfx_upscaler_dx12.dll",
             "dxgi.dll",
-            "plugins/OptiPatcher.asi",
         ]
     );
     let sources = json(&tool(&fx, &["sources", "optiscaler", "--json"]));
     assert_eq!(sources["currentSourceDir"], source);
 
-    assert!(ok(&tool(&fx, &["revert", "optiscaler"])).contains("Reverted OptiScaler (4 files)"));
+    ok(&tool(&fx, &["revert", "optiscaler"]));
+    assert_eq!(files_under(&install.join("bin/x64")), [] as [&str; 0]);
 }
 
 #[test]
-fn optiscaler_setup_refuses_incomplete_sources() {
-    let (fx, _install) = sandbox();
+fn optiscaler_setup_refuses_sources_missing_the_selected_fsr4_variant() {
+    let (fx, install) = sandbox();
     let source = fx.root().join("partial");
-    write_files(&source, &["OptiScaler.dll", "OptiScaler.ini"]);
+    write_files(
+        &source,
+        &[
+            "OptiScaler.dll",
+            "OptiScaler.ini",
+            "amd_fidelityfx_upscaler_dx12.dll",
+        ],
+    );
     let source = source.display().to_string();
 
-    let stderr = err(&tool(
-        &fx,
-        &[
-            "setup",
-            "optiscaler",
-            "--source",
-            "local",
-            "--local-source-dir",
-            &source,
-            "--dry-run",
-        ],
-    ));
-    assert!(stderr.contains("setup has missing inputs"), "{stderr}");
+    for action in ["--dry-run", "--apply"] {
+        let output = tool(
+            &fx,
+            &[
+                "setup",
+                "optiscaler",
+                "--source",
+                "local",
+                "--local-source-dir",
+                &source,
+                action,
+            ],
+        );
+        let stderr = err(&output);
+        assert!(stderr.contains("setup has missing inputs"), "{stderr}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("selected FSR4 variant") && stdout.contains("not found"),
+            "{stdout}"
+        );
+        assert_eq!(files_under(&install.join("bin/x64")), [] as [&str; 0]);
+    }
 }
 
 #[test]

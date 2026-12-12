@@ -96,6 +96,11 @@ display_name = "The Witcher 3: Wild Hunt"
 overall = "Partial"
 save_tracking = "Done"
 
+[games."death-stranding-dc"]
+display_name = "Death Stranding Director's Cut"
+overall = "Partial"
+save_tracking = "Done"
+
 # --- Cross-cutting features -------------------------------------------------
 
 [features.instance_switching]

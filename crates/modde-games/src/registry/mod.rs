@@ -94,6 +94,10 @@ pub(crate) const RESERVED_GAME_IDS: &[&str] = &[
     "bannerlord",
     "witcher3",
     "subnautica2",
+    "death-stranding-dc",
+    "death-stranding-directors-cut",
+    "death-stranding",
+    "dsdc",
 ];
 
 static REGISTRY: OnceLock<RwLock<&'static [GameRegistration]>> = OnceLock::new();
@@ -135,6 +139,12 @@ pub fn supported_game_ids() -> Vec<&'static str> {
 /// Look up a game registration by its `game_id`.
 #[must_use]
 pub fn resolve_game(game_id: &str) -> Option<&'static GameRegistration> {
+    #[cfg(feature = "decima")]
+    let game_id = if crate::decima::ALIASES.contains(&game_id) {
+        crate::decima::ID
+    } else {
+        game_id
+    };
     all_games().iter().find(|game| game.game_id == game_id)
 }
 

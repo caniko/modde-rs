@@ -116,6 +116,10 @@ memory-admission = { version = "0.1.7", git = "https://github.com/caniko/rs-memo
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+rustix = { version = "1.1.5", features = ["fs"] }
+
+[target.'cfg(not(unix))'.dependencies]
+same-file = "1.0.6"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

@@ -31,6 +31,7 @@ This table is intentionally conservative:
 | Mount & Blade II: Bannerlord              | `bannerlord`          | `Partial`      | Yes     | Yes                | `Done`        |
 | The Witcher 3: Wild Hunt                  | `witcher3`            | `Partial`      | Yes     | Yes                | `Done`        |
 | Subnautica 2                              | `subnautica2`         | `Partial`      | Yes     | Yes                | `Done`        |
+| Death Stranding Director's Cut            | `death-stranding-dc`  | `Partial`      | Yes     | Yes                | `Done`        |
 
 ## Wabbajack game mapping
 

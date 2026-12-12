@@ -223,6 +223,7 @@ pub(super) fn run_wabbajack_install_for_ui_stream(
                         modde_sources::wabbajack::runner::WabbajackInstallOptions {
                             db: Some(db),
                             path,
+                            expected_package_sha256: None,
                             profile_name,
                             game_dir,
                             force: false,

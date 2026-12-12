@@ -2,13 +2,62 @@
 use super::runtime::dirs;
 use super::*;
 
-pub(super) fn legacy_target_dir(game_dir: &Path, config: &ToolConfig) -> PathBuf {
-    let exe_subdir = config.get_str("exe_subdir").unwrap_or("");
-    if exe_subdir.is_empty() {
-        game_dir.to_path_buf()
-    } else {
-        game_dir.join(exe_subdir)
+pub(super) fn game_executable_dir(game_id: &str, game_dir: &Path) -> Result<PathBuf> {
+    if let Some(entry) = super::wiki::lookup_by_game_id(game_id)
+        && !entry.exe_subdir_hint.is_empty()
+    {
+        return Ok(modde_core::fs::case_match_path(
+            game_dir,
+            Path::new(entry.exe_subdir_hint),
+        )?);
     }
+    Ok(crate::resolve_game_plugin(game_id).map_or_else(
+        || game_dir.to_path_buf(),
+        |plugin| plugin.executable_dir(game_dir),
+    ))
+}
+
+pub(super) fn target_dir(
+    game_dir: &Path,
+    context: Option<&ToolGameContext>,
+    config: &ToolConfig,
+) -> Result<PathBuf> {
+    if let Some(relative) = config
+        .get_str("exe_subdir")
+        .filter(|subdir| !subdir.is_empty())
+    {
+        let relative = Path::new(relative);
+        anyhow::ensure!(
+            relative
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_))),
+            "OptiScaler executable subdirectory must be relative to the install"
+        );
+        return Ok(modde_core::fs::case_match_path(game_dir, relative)?);
+    }
+    if let Some(context) = context {
+        // The Witcher profile specifically requires its separate DX12 executable.
+        if context.game_id != "witcher3"
+            && let Some(directory) = &context.executable_dir
+        {
+            relative_to_game(game_dir, directory)?;
+            return Ok(directory.clone());
+        }
+        return game_executable_dir(&context.game_id, game_dir);
+    }
+    Ok(game_dir.to_path_buf())
+}
+
+pub(super) fn proxy_name(config: &ToolConfig) -> Result<&str> {
+    let name = config
+        .get_str("proxy_dll")
+        .or_else(|| config.get_str("dll_name"))
+        .unwrap_or("dxgi.dll");
+    OPTISCALER_PROXY_DLLS
+        .iter()
+        .copied()
+        .find(|candidate| candidate.eq_ignore_ascii_case(name))
+        .with_context(|| format!("unsupported OptiScaler proxy: {name}"))
 }
 
 pub(super) fn relative_to_game(game_dir: &Path, dest: &Path) -> Result<PathBuf> {
@@ -114,14 +163,23 @@ pub(super) fn selected_fsr4_variant_source(
         _ => return None,
     };
     let selected = source_dir.join(dir).join(FSR4_DLL_NAME);
-    let has_root_payload = source_dir.join(FSR4_DLL_NAME).is_file();
+    let root_payload = source_dir.join(FSR4_DLL_NAME);
     let has_variant_payloads =
         source_dir.join(FSR4_LATEST_DIR).is_dir() || source_dir.join(FSR4_INT8_DIR).is_dir();
     let expects_goverlay_payloads = matches!(
         config.get_str("source_mode"),
         Some(OPTISCALER_SOURCE_GOVERLAY_BUILDS | OPTISCALER_SOURCE_GOVERLAY_FGMOD)
     );
-    (selected.is_file() || has_variant_payloads || expects_goverlay_payloads || has_root_payload)
+    // The unified SDK ships DX12 and Vulkan upscalers at the root and
+    // selects the hardware model at runtime, unlike the split GOverlay builds.
+    if !has_variant_payloads
+        && !expects_goverlay_payloads
+        && root_payload.is_file()
+        && source_dir.join("amd_fidelityfx_upscaler_vk.dll").is_file()
+    {
+        return Some(root_payload);
+    }
+    (has_variant_payloads || expects_goverlay_payloads || root_payload.is_file())
         .then_some(selected)
 }
 

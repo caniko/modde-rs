@@ -432,7 +432,7 @@
           // {
             # Switch-time package builds should compile only the shipped
             # binaries. Full target/test coverage lives in checks.
-            cargoExtraArgs = "--locked --package modde --package modde-ui --bins";
+            cargoExtraArgs = "--locked --package modde --package modde-ui --package modde-mcp --bins";
             doCheck = false;
           };
         managerPackageArgs =
@@ -471,6 +471,18 @@
               platforms = platforms.linux ++ platforms.darwin;
             };
           });
+        modde-mcp =
+          pkgs.runCommand "modde-mcp-${moddeVersion}" {
+            meta =
+              modde.meta
+              // {
+                description = "MCP stdio server for the modde game mod manager";
+                mainProgram = "modde-mcp";
+              };
+          } ''
+            mkdir -p "$out/bin"
+            ln -s ${modde}/bin/modde-mcp "$out/bin/modde-mcp"
+          '';
         modde-manager = craneLib.buildPackage (managerPackageArgs
           // {
             meta = with pkgs.lib; {
@@ -650,7 +662,7 @@
       in {
         packages =
           {
-            inherit modde modde-manager docs website site;
+            inherit modde modde-mcp modde-manager docs website site;
             copr-cli = coprCli;
             default = modde;
             simit-ci-generator = simitPackage;

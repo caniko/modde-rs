@@ -44,6 +44,15 @@ mod releases;
 mod runtime;
 mod scan;
 mod settings;
+pub mod wiki;
+pub mod workflow;
+pub use workflow::{
+    OptiScalerAuditReport, OptiScalerAuditStatus, OptiScalerBatchConfigureReport,
+    OptiScalerConfigureAction, OptiScalerConfigureOptions, OptiScalerConfigureReport,
+    OptiScalerGameIssue, OptiScalerHardware, OptiScalerMultiGameAuditReport, audit_game_optiscaler,
+    audit_installed_games_optiscaler, configure_all_optiscaler, configure_game_optiscaler,
+    detect_hardware,
+};
 
 #[cfg(test)]
 mod tests;
@@ -88,6 +97,7 @@ pub const FSR4_VARIANT_INT8_402: &str = "int8_402";
 const FSR4_DLL_NAME: &str = "amd_fidelityfx_upscaler_dx12.dll";
 const FSR4_LATEST_DIR: &str = "FSR4_LATEST";
 const FSR4_INT8_DIR: &str = "FSR4_INT8";
+const OPTISCALER_AGILITY_DIR: &str = "D3D12_OptiScaler";
 const OPTIPATCHER_REPO: &str = "optiscaler/OptiPatcher";
 const OPTIPATCHER_ASSET: &str = "OptiPatcher.asi";
 const FP8_EMULATION_ENV_KEY: &str = "DXIL_SPIRV_CONFIG";
@@ -118,7 +128,7 @@ pub const OPTISCALER_COMPANION_FILES: &[&str] = &[
     "nvngx_dlss.dll",
 ];
 
-pub const OPTISCALER_COMPANION_DIRS: &[&str] = &["D3D12_OptiScaler", "plugins"];
+pub const OPTISCALER_COMPANION_DIRS: &[&str] = &[OPTISCALER_AGILITY_DIR, "plugins"];
 
 /// DLLs that fgmod deletes at launch time. If any of these are deployed by
 /// mods or by `OptiScaler` itself, the launch wrapper must restore them.
@@ -132,7 +142,8 @@ pub const FGMOD_DELETED_DLLS: &[&str] = &[
     "OptiScaler.dll",
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OptiScalerInstallStatus {
     Absent,
     Managed,
@@ -153,7 +164,8 @@ impl std::fmt::Display for OptiScalerInstallStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OptiScalerVersionIdentity {
     CachedRelease(String),
     FileMetadata(String),
@@ -172,14 +184,14 @@ impl std::fmt::Display for OptiScalerVersionIdentity {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct OptiScalerDetectedFile {
     pub rel_path: PathBuf,
     pub hash: Option<String>,
     pub managed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct OptiScalerInstallState {
     pub status: OptiScalerInstallStatus,
     pub executable_dir: PathBuf,
