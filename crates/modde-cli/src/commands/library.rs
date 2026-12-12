@@ -373,7 +373,7 @@ async fn prepare_graphics(
     else {
         return Ok(());
     };
-    if games
+    let multiple = games
         .iter()
         .filter(|other| maintenance::library_id(other) == Some(graphics_id))
         .filter_map(|other| other.install_path.as_deref())
@@ -381,24 +381,28 @@ async fn prepare_graphics(
             path != root
                 && modde_core::library::normalized_path(path)
                     != modde_core::library::normalized_path(root)
-        })
-    {
+        });
+    let report = if multiple {
         eprintln!("Graphics maintenance skipped: multiple installations for {graphics_id}");
-        return Ok(());
-    }
-    let report = match maintenance::maintain(pm.db(), graphics_id, root, Mode::Launch).await {
-        Ok(report) => report,
-        Err(error) => {
-            eprintln!("Graphics maintenance skipped: {error:#}");
-            // A failed download must not discard the installed proxy's Wine settings.
-            if standalone.is_none() {
-                return Ok(());
+        if standalone.is_some() {
+            return Ok(());
+        }
+        maintenance::maintain(pm.db(), graphics_id, root, Mode::Inspect).await?
+    } else {
+        match maintenance::maintain(pm.db(), graphics_id, root, Mode::Launch).await {
+            Ok(report) => report,
+            Err(error) => {
+                eprintln!("Graphics maintenance skipped: {error:#}");
+                // A failed download need not block an independently verified installation.
+                maintenance::maintain(pm.db(), graphics_id, root, Mode::Inspect).await?
             }
-            maintenance::maintain(pm.db(), graphics_id, root, Mode::Inspect).await?
         }
     };
     for warning in report.warnings {
         eprintln!("Graphics: {warning}");
+    }
+    if report.launch_blocked {
+        bail!("Graphics verification failed; review the installation before launching");
     }
     let Some(settings) = standalone.filter(|_| !report.versions.is_empty()) else {
         return Ok(());
@@ -604,6 +608,11 @@ async fn play_prepared(
     if let Err(error) =
         prepare_graphics(&pm, &games, game, standalone.then_some(&mut settings)).await
     {
+        // Profile launches read enabled tool rows again below, independently of
+        // the standalone environment. Never let a rejected stack reach that step.
+        if profile_name.is_some() {
+            return Err(error);
+        }
         eprintln!("Graphics preparation failed: {error:#}");
     }
     let profile = if let Some(profile_name) = &profile_name {

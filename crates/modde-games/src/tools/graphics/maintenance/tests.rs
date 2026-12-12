@@ -162,6 +162,7 @@ async fn launch_never_restores_a_pre_pin_optiscaler_proxy_from_its_own_receipt()
     let report = maintain_installation(&db, id, root, data, Mode::Launch, HdrOutput::Sdr)
         .await
         .unwrap();
+    assert!(report.launch_blocked);
     assert!(report.versions.is_empty());
     assert!(
         report
@@ -329,6 +330,7 @@ async fn launch_rejects_untrusted_legacy_proxy_without_masking_ini_drift_or_undo
         )
     };
     let report = launch().await.unwrap();
+    assert!(report.launch_blocked);
     assert!(report.versions.is_empty());
     assert!(!report.rollback.contains("reshade"));
     assert!(
@@ -340,6 +342,7 @@ async fn launch_rejects_untrusted_legacy_proxy_without_masking_ini_drift_or_undo
     assert!(!proxy.exists());
     fs::write(&proxy, dll).unwrap();
     let blocked = launch().await.unwrap();
+    assert!(blocked.launch_blocked);
     assert!(blocked.versions.is_empty());
     assert!(blocked.rollback.contains("reshade"));
     let overlay = fs::read(&ini).unwrap();

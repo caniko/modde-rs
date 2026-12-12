@@ -559,6 +559,91 @@ async fn optiscaler_manual_source_replaces_automatic_selection_before_apply() {
     }
 }
 
+#[tokio::test]
+async fn profile_launch_rejects_an_untrusted_automatic_proxy_before_dispatch() {
+    use modde_core::library::LaunchSettings;
+    use std::os::unix::fs::PermissionsExt;
+
+    let (fx, install) = sandbox();
+    let source = fx.root().join("optiscaler");
+    optiscaler_source(&source);
+    ok(&tool(
+        &fx,
+        &[
+            "setup",
+            "optiscaler",
+            "--apply",
+            "--yes",
+            "--local-source-dir",
+            source.to_str().unwrap(),
+        ],
+    ));
+    let db = modde_core::ModdeDb::open_at(&fx.data_dir().join("modde.db"))
+        .await
+        .unwrap();
+    let game = GameId::from(GAME);
+    let row = db
+        .load_tool_config(&game, "optiscaler")
+        .await
+        .unwrap()
+        .unwrap();
+    let mut settings: Value = serde_json::from_str(&row.settings_json).unwrap();
+    settings["managed_install_root"] = serde_json::json!(install.canonicalize().unwrap());
+    settings["source_mode"] = "github_release".into();
+    settings["release_tag"] = "official:v0.9.5".into();
+    settings["_auto_release"] = settings["release_tag"].clone();
+    db.save_tool_config(&game, "optiscaler", true, &settings.to_string())
+        .await
+        .unwrap();
+
+    let run = |args: &[&str]| fx.cmd().args(args).output().unwrap();
+    ok(&run(&["profile", "create", "original", "--game", GAME]));
+    let catalog = json(&run(&["library", "list", "--json"]));
+    let id = catalog["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["game_id"] == GAME)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let exe = install.join("game-executable");
+    std::fs::write(&exe, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let saves = fx.root().join("saves");
+    std::fs::create_dir(&saves).unwrap();
+    std::fs::write(saves.join("slot.sav"), b"save").unwrap();
+    let mut launch = LaunchSettings {
+        executable: Some(exe),
+        save_directory: Some(saves),
+        profile: Some("original".into()),
+        ..Default::default()
+    };
+    let path = fx.root().join("launch.json");
+    let configure = |launch: &LaunchSettings| {
+        std::fs::write(&path, serde_json::to_vec(launch).unwrap()).unwrap();
+        ok(&run(&[
+            "library",
+            "configure",
+            id,
+            "--file",
+            path.to_str().unwrap(),
+        ]));
+    };
+    configure(&launch);
+    ok(&run(&["library", "adopt", id, "--profile", "original"]));
+    for active in [false, true] {
+        if active {
+            launch.profile = None;
+            launch.use_active_profile = true;
+            configure(&launch);
+        }
+        let error = err(&run(&["library", "play", id]));
+        assert!(error.contains("Untrusted OptiScaler"), "{error}");
+        assert!(error.contains("Graphics verification failed"), "{error}");
+    }
+}
+
 #[test]
 fn optiscaler_local_setup_applies_and_reverts() {
     let (fx, install) = sandbox();

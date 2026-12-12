@@ -347,6 +347,7 @@ fn demo_tool_state() -> crate::app::ToolState {
                 "Check for a compatible upscaler before changing presets.".into(),
             ],
             warnings: vec!["Roll back ReShade before changing its OptiScaler loader.".into()],
+            launch_blocked: false,
             rollback: ["reshade".into()].into(),
         }),
         game_dir_configured: true,

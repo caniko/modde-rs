@@ -38,6 +38,8 @@ pub struct Dashboard {
     pub gpu: String,
     pub architecture: Option<String>,
     pub versions: BTreeMap<String, String>,
+    /// Verification failed; do not load graphics tools from enabled database rows.
+    pub launch_blocked: bool,
     pub recommendations: Vec<String>,
     pub warnings: Vec<String>,
     pub rollback: BTreeSet<String>,
@@ -315,6 +317,8 @@ async fn maintain_installation(
                 "{} belongs to a different installation",
                 config.tool_id
             ));
+            report.launch_blocked = true;
+            report.versions.clear();
             report.rollback.clear();
             return Ok(report);
         }
@@ -342,6 +346,7 @@ async fn maintain_installation(
                     "OptiScaler"
                 };
                 // OptiScaler can load ReShade too. Don't supply either Wine override.
+                report.launch_blocked = true;
                 report.versions.clear();
                 report
                     .warnings
@@ -442,6 +447,7 @@ async fn maintain_installation(
         &mut report,
     ) {
         report.warnings.push(error.to_string());
+        report.launch_blocked = true;
         if mode == Mode::Launch {
             report.versions.clear();
         }
