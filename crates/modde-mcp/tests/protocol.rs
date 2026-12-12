@@ -137,21 +137,18 @@ async fn initialize_lists_all_tools_and_profiles_persist() {
     );
     assert_eq!(status["nexus_auth"]["configured"], false);
     let games = call(&client, "games_list", json!({})).await;
+    let games = games["games"].as_array().unwrap();
+    #[cfg(feature = "all-games")]
     for id in [
         "death-stranding-dc",
         "cyberpunk2077",
         "stellar-blade",
         "witcher3",
     ] {
-        assert!(
-            games["games"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|g| g["game_id"] == id),
-            "{id}"
-        );
+        assert!(games.iter().any(|g| g["game_id"] == id), "{id}");
     }
+    #[cfg(not(feature = "all-games"))]
+    assert!(games.iter().all(|game| game["game_id"].is_string()));
     let profile = json!({"action":"create", "game_id":"cyberpunk2077", "profile":"fixture"});
     assert_eq!(
         call(&client, "profile_manage", profile.clone()).await["dry_run"],
@@ -276,8 +273,8 @@ async fn diagnostics_verify_reports_broken_store_links_and_missing_mods() {
         json!({"action":"create", "game_id":game_id, "profile":profile, "dry_run":false}),
     )
     .await;
-    let path = root.path().join("script.zip");
-    archive(&path, &[("r6/scripts/test.reds", b"module Fixture")]);
+    let path = root.path().join("overlay.zip");
+    archive(&path, &[("version.dll", b"fixture file")]);
     let installed = call(
         &client,
         "mod_install",
@@ -286,8 +283,8 @@ async fn diagnostics_verify_reports_broken_store_links_and_missing_mods() {
     .await;
     let id = installed["mod"]["mod_id"].as_str().unwrap();
     let dir = root.path().join("store").join(id);
-    std::os::unix::fs::symlink("r6/scripts/test.reds", dir.join("readable.reds")).unwrap();
-    std::os::unix::fs::symlink("absent.reds", dir.join("broken.reds")).unwrap();
+    std::os::unix::fs::symlink("__dll_overlay__/version.dll", dir.join("readable.dll")).unwrap();
+    std::os::unix::fs::symlink("absent.dll", dir.join("broken.dll")).unwrap();
 
     let verify = json!({"action":"verify", "game_id":game_id, "profile":profile});
     let report = call(&client, "diagnostics_run", verify.clone()).await;
@@ -297,7 +294,7 @@ async fn diagnostics_verify_reports_broken_store_links_and_missing_mods() {
         panic!("expected one broken file: {report}");
     };
     assert_eq!(error["mod_id"], id);
-    assert_eq!(error["path"], "broken.reds");
+    assert_eq!(error["path"], "broken.dll");
 
     std::fs::rename(dir, root.path().join("offline-artifact")).unwrap();
     let report = call(&client, "diagnostics_run", verify).await;
@@ -495,7 +492,7 @@ async fn loot_sort_uses_selected_configured_and_secondary_steam_prefixes() {
     child.kill().await.unwrap();
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "bg3"))]
 #[tokio::test]
 async fn rollback_refreshes_generated_state_in_the_selected_prefix() {
     let root = tempfile::tempdir().unwrap();
@@ -563,7 +560,7 @@ async fn rollback_refreshes_generated_state_in_the_selected_prefix() {
     child.kill().await.unwrap();
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "cyberpunk"))]
 #[tokio::test]
 async fn adoption_continues_first_selection_without_changing_live_saves() {
     use modde_core::library::{LaunchSettings, LibraryPreferences, atomic_json};
@@ -635,7 +632,7 @@ async fn adoption_continues_first_selection_without_changing_live_saves() {
     child.kill().await.unwrap();
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "cyberpunk"))]
 #[tokio::test]
 async fn select_snapshots_the_outgoing_profiles_mod_fingerprint() {
     use modde_core::library::{LaunchSettings, LibraryPreferences, atomic_json};

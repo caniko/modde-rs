@@ -13,8 +13,7 @@ workspace = true
 [features]
 default = [
   "bethesda",
-  "modde-games/all-games",
-  "modde-sources/all-games",
+  "all-games",
   "modde-core/postgres",
   "modde-sources/rar",
   "modde-sources/bethesda-archives",
@@ -23,6 +22,14 @@ default = [
   "modde-games/macos-integrations",
   "modde-sources/macos-integrations",
 ]
+all-games = [
+  "bg3",
+  "cyberpunk",
+  "modde-games/all-games",
+  "modde-sources/all-games",
+]
+bg3 = ["modde-sources/bg3"]
+cyberpunk = ["modde-sources/cyberpunk"]
 bethesda = ["modde-games/bethesda"]
 
 [dependencies]
