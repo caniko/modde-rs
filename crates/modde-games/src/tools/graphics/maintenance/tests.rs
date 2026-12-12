@@ -101,6 +101,31 @@ fn release_enrollment_does_not_follow_pins_local_sources_or_other_copies() {
     assert!(!automatic(&config, root));
 }
 
+#[test]
+fn manual_tuning_survives_release_updates_and_does_not_trigger_one() {
+    let mut stored = optiscaler::OPTISCALER.default_config();
+    stored.set("hardware_tuning", json!("manual"));
+    stored.set("fsr4_variant", json!("latest_fp8"));
+    stored.set("emulate_fp8", json!(true));
+    stored.set("proxy_dll", json!("dinput8.dll"));
+    let mut recommended = optiscaler::OPTISCALER.default_config();
+    recommended.set("fsr4_variant", json!("int8_402"));
+    assert!(optiscaler_update(Some(stored.clone()), recommended.clone()).is_none());
+
+    recommended.set("release_tag", json!("official:v0.9.5"));
+    let mut next = optiscaler_update(Some(stored), recommended.clone()).unwrap();
+    assert_eq!(version(&next), "official:v0.9.5");
+    assert_eq!(next.get_str("hardware_tuning"), Some("manual"));
+    assert_eq!(next.get_str("fsr4_variant"), Some("latest_fp8"));
+    assert!(next.get_bool("emulate_fp8"));
+    assert_eq!(next.get_str("proxy_dll"), Some("dinput8.dll"));
+
+    next.set("hardware_tuning", json!("auto"));
+    let tuned = optiscaler_update(Some(next), recommended).unwrap();
+    assert_eq!(tuned.get_str("fsr4_variant"), Some("int8_402"));
+    assert!(!tuned.get_bool("emulate_fp8"));
+}
+
 #[tokio::test]
 async fn launch_never_restores_a_pre_pin_optiscaler_proxy_from_its_own_receipt() {
     let tmp = tempfile::tempdir().unwrap();

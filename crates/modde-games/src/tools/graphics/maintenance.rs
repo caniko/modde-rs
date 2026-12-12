@@ -232,6 +232,30 @@ fn version(config: &ToolConfig) -> &str {
         .unwrap_or("Local build")
 }
 
+fn optiscaler_update(
+    stored: Option<ToolConfig>,
+    mut recommended: ToolConfig,
+) -> Option<ToolConfig> {
+    let Some(mut config) = stored else {
+        return Some(recommended);
+    };
+    let tune = config.get_str("hardware_tuning") != Some("manual");
+    if version(&config) == version(&recommended)
+        && (!tune || config.get_str("fsr4_variant") == recommended.get_str("fsr4_variant"))
+    {
+        return None;
+    }
+    for key in ["source_mode", "release_tag", "release_asset"] {
+        config.set(key, recommended.settings[key].take());
+    }
+    if tune {
+        for key in ["fsr4_variant", "emulate_fp8"] {
+            config.set(key, recommended.settings[key].take());
+        }
+    }
+    Some(config)
+}
+
 /// The dashboard is local-only. Preview resolves releases but downloads no payloads.
 pub async fn maintain(db: &ModdeDb, id: &str, root: &Path, mode: Mode) -> Result<Dashboard> {
     let root = root.canonicalize()?;
@@ -446,16 +470,12 @@ async fn maintain_installation(
         }
         if auto_opti || (enroll && opti.is_none()) {
             let audit = workflow::audit_game_optiscaler(db, id, &root).await?;
-            let mut config = audit
+            let recommended = audit
                 .recommended_config
                 .context("missing recommended profile")?;
-            let tag = version(&config).to_owned();
-            let changed = !opti_present
-                || opti.as_ref().is_some_and(|old| {
-                    version(old) != tag
-                        || old.get_str("fsr4_variant") != config.get_str("fsr4_variant")
-                });
-            if changed {
+            if let Some(mut config) = optiscaler_update(opti.filter(|_| opti_present), recommended)
+            {
+                let tag = version(&config).to_owned();
                 if !state.loader.is_empty() {
                     report.warnings.push(format!(
                         "Revert ReShade before updating OptiScaler to {tag}"
@@ -471,7 +491,7 @@ async fn maintain_installation(
                 } else {
                     report.recommendations.push(format!(
                         "Install OptiScaler {tag} using {}",
-                        entry.proxy_dll
+                        config.get_str("proxy_dll").unwrap_or(entry.proxy_dll)
                     ));
                     if write {
                         optiscaler::managed::prepare(&mut config).await?;
