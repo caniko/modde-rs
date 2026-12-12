@@ -230,6 +230,9 @@ pub(super) fn dispatch_async(cli: Cli) -> Result<()> {
                 }
             },
             Commands::Tool { action } => match action {
+                ToolAction::Graphics { game, apply, .. } => {
+                    commands::tool::handle_graphics(game.as_deref(), apply).await?;
+                }
                 ToolAction::Preset {
                     game,
                     apply,

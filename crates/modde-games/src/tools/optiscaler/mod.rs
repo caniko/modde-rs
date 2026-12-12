@@ -64,7 +64,9 @@ pub use backup::{
 pub use fgmod::{fgmod_restore_commands, fgmod_restore_commands_for_executable_dir};
 pub use hardware::apply_hardware_defaults;
 pub use ini::parse_optiscaler_ini;
-pub use paths::{cached_optipatcher_asi, cached_optipatcher_dir, cached_release_dir};
+pub use paths::{
+    cached_optipatcher_asi, cached_optipatcher_dir, cached_release_dir, game_executable_dir,
+};
 pub use profiles::{
     apply_game_defaults, apply_profile_by_id, managed_manifest_json, managed_paths_from_config,
 };

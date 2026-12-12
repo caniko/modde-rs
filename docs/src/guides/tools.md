@@ -186,6 +186,21 @@ No files; `apply`/`revert` are no-ops. Disabling removes `gamemoderun` from the 
 
 ---
 
+## Automatic graphics maintenance
+
+Preview compatible tools across installed games, then apply the plan to one game:
+
+```bash
+modde tool graphics --all
+modde tool graphics --game cyberpunk2077 --apply
+```
+
+Use `--all --apply` to apply compatible plans across the library. Modde skips ambiguous installations and games that need manual compatibility checks. It keeps manual selections and local builds. ReShade and RenoDX require a verified single-player match. Only active HDR output can select an automatic RenoDX add-on.
+
+When you launch through modde, it checks automatically managed files and restores missing copies from verified backups. It leaves edited files alone. It checks releases daily and when the display or game executable changes. If ReShade uses OptiScaler's loader, roll back ReShade before changing OptiScaler.
+
+Open **Tools → Graphics** to see detected output, GPU, executable bitness, installed versions and compatibility warnings. **Roll back** removes the selected component and stops its automatic updates. Rolling back ReShade also removes its managed RenoDX add-on.
+
 ## ReShade
 
 **Category:** Post-Processing · Wine/Proton · enabled via proxy-DLL copy + Wine DLL override.

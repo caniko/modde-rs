@@ -174,6 +174,7 @@ pub(super) async fn install(
     // Managed build metadata must not attest to a later user-supplied DLL.
     if let Some(settings) = config.settings.as_object_mut() {
         settings.remove("addon_support");
+        settings.remove("_auto_release");
     }
     Ok(config)
 }

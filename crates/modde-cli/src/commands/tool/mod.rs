@@ -9,7 +9,7 @@ use modde_games::tools::{GameTool, ToolConfig, ToolGameContext, ToolSettingKind,
 
 mod exec;
 mod graphics;
-pub use graphics::{handle_preset, handle_renodx};
+pub use graphics::{handle_graphics, handle_preset, handle_renodx};
 mod releases;
 
 pub use exec::{
@@ -1939,15 +1939,20 @@ pub async fn handle_revert(tool_id: &str, game_id: &str) -> Result<()> {
     let tool = modde_games::tools::resolve_tool(tool_id)
         .ok_or_else(|| anyhow::anyhow!("unknown tool: '{tool_id}'"))?;
 
-    let game_plugin = modde_games::resolve_game_plugin(game_id)
-        .ok_or_else(|| anyhow::anyhow!("unsupported game: '{game_id}'"))?;
-
-    let install_dir = game_plugin.detect_install().ok_or_else(|| {
-        anyhow::anyhow!(
-            "could not detect install dir for {}",
-            game_plugin.display_name()
-        )
-    })?;
+    let install_dir = if let Some(plugin) = modde_games::resolve_game_plugin(game_id) {
+        plugin.detect_install().with_context(|| {
+            format!("could not detect install dir for {}", plugin.display_name())
+        })?
+    } else {
+        anyhow::ensure!(tool_id == "optiscaler", "unsupported game: '{game_id}'");
+        let settings = modde_core::settings::AppSettings::load();
+        let mut installs = modde_games::tools::graphics::maintenance::installations(&settings)?;
+        let mut roots = installs
+            .remove(game_id)
+            .with_context(|| format!("no installation for '{game_id}'"))?;
+        anyhow::ensure!(roots.len() == 1, "multiple installations for '{game_id}'");
+        roots.pop_first().context("missing installation")?
+    };
 
     let db = ModdeDb::open().await.context("failed to open database")?;
 
@@ -1956,7 +1961,7 @@ pub async fn handle_revert(tool_id: &str, game_id: &str) -> Result<()> {
         &GameId::from(game_id),
         &install_dir,
         tool_id,
-        false,
+        matches!(tool_id, "reshade" | "optiscaler"),
     )
     .await?;
     if count == 0 {

@@ -19,7 +19,6 @@ pub fn view(state: &ToolState) -> Element<'_, Message> {
     );
     let title_bar = row![
         text(title).size(20),
-        iced::widget::space::horizontal(),
         semantics::test_id(
             "tools.refresh",
             button(text("Refresh").size(14))
@@ -31,7 +30,9 @@ pub fn view(state: &ToolState) -> Element<'_, Message> {
                 ),
         ),
     ]
-    .align_y(Alignment::Center);
+    .spacing(12)
+    .align_y(Alignment::Center)
+    .wrap();
 
     if state.entries.is_empty() {
         let message = if state.loading {
@@ -62,14 +63,35 @@ pub fn view(state: &ToolState) -> Element<'_, Message> {
         .find(|entry| entry.tool_id == active_tool_id)
         .unwrap_or(&state.entries[0]);
 
-    let tabs = tab_bar(state.entries.iter().map(|entry| {
+    let dashboard = state
+        .graphics
+        .as_ref()
+        .filter(|_| active_tool_id == "graphics");
+    let graphics_tab = state.graphics.as_ref().map(|_| {
         Tab::new(
-            entry.display_name.clone(),
-            entry.tool_id == active_entry.tool_id,
-            ButtonAction::SelectToolTab(entry.tool_id.clone()),
+            "Graphics".to_owned(),
+            dashboard.is_some(),
+            ButtonAction::SelectToolTab("graphics".into()),
         )
-        .test_id(format!("tools.tab.{}", entry.tool_id))
-    }));
+        .test_id("tools.tab.graphics")
+    });
+    let tabs = tab_bar(
+        graphics_tab
+            .into_iter()
+            .chain(state.entries.iter().map(|entry| {
+                Tab::new(
+                    entry.display_name.clone(),
+                    dashboard.is_none() && entry.tool_id == active_entry.tool_id,
+                    ButtonAction::SelectToolTab(entry.tool_id.clone()),
+                )
+                .test_id(format!("tools.tab.{}", entry.tool_id))
+            })),
+    );
+    let tabs = iced::widget::scrollable(tabs)
+        .direction(iced::widget::scrollable::Direction::Horizontal(
+            Default::default(),
+        ))
+        .width(Length::Fill);
 
     let mut content = column![title_bar, tabs, iced::widget::rule::horizontal(1)].spacing(10);
     if state.loading {
@@ -82,7 +104,10 @@ pub fn view(state: &ToolState) -> Element<'_, Message> {
                 .style(danger),
         );
     }
-    let panel = tool_panel(active_entry, state);
+    let panel = match dashboard {
+        Some(report) => graphics_panel(state, report),
+        None => tool_panel(active_entry, state),
+    };
 
     content
         .push(panel)
@@ -90,6 +115,81 @@ pub fn view(state: &ToolState) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
+}
+
+fn graphics_panel<'a>(
+    state: &'a ToolState,
+    report: &'a modde_games::tools::graphics::maintenance::Dashboard,
+) -> Element<'a, Message> {
+    let mut body = column![text("Graphics").size(20)].spacing(12);
+    if !report.display.is_empty() {
+        let arch = report
+            .architecture
+            .as_deref()
+            .map_or_else(|| "Unknown executable".to_owned(), |a| format!("{a}-bit"));
+        body = body.push(
+            text(format!(
+                "{} output    /    {}    /    {arch}",
+                report.display, report.gpu
+            ))
+            .size(14)
+            .style(secondary),
+        );
+    }
+    for (id, name) in [
+        ("optiscaler", "OptiScaler"),
+        ("reshade", "ReShade"),
+        ("renodx", "RenoDX"),
+    ] {
+        let version = report
+            .versions
+            .get(id)
+            .map_or("Not managed", String::as_str);
+        let mut line =
+            column![text(name).size(16), text(version).size(13).style(secondary)].spacing(5);
+        if report.rollback.contains(id) {
+            line = line.push(semantics::test_id(
+                format!("tools.graphics.rollback.{id}"),
+                button(text("Roll back").size(13))
+                    .style(button::secondary)
+                    .padding([6, 12])
+                    .on_action_maybe(
+                        (!state.loading && state.active_operations.is_empty())
+                            .then(|| ButtonAction::RevertTool(id.into())),
+                        "Wait for the current tool operation.",
+                    ),
+            ));
+        }
+        body = body.push(iced::widget::rule::horizontal(1)).push(line);
+    }
+    if report.versions.contains_key("renodx") {
+        body = body.push(
+            text("Rolling back ReShade also removes its RenoDX add-on.")
+                .size(13)
+                .style(secondary),
+        );
+    }
+    if !report.warnings.is_empty() {
+        body = body.push(text("Compatibility").size(16).style(warning));
+    }
+    for note in &report.warnings {
+        body = body.push(text(note.as_str()).size(14));
+    }
+    if !report.recommendations.is_empty() {
+        body = body.push(text("Recommendations").size(16));
+    }
+    for note in &report.recommendations {
+        body = body.push(text(note.as_str()).size(14));
+    }
+    scrollable(
+        container(body)
+            .max_width(850)
+            .padding(18)
+            .width(Length::Fill)
+            .style(container::rounded_box),
+    )
+    .height(Length::Fill)
+    .into()
 }
 
 fn tool_panel<'a>(entry: &'a ToolUiEntry, state: &'a ToolState) -> Element<'a, Message> {

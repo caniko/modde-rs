@@ -106,6 +106,17 @@ pub(crate) enum PatcherAction {
 
 #[derive(Subcommand)]
 pub(crate) enum ToolAction {
+    /// Check installed graphics components or enable automatic maintenance
+    Graphics {
+        #[arg(long, required_unless_present = "all", conflicts_with = "all")]
+        game: Option<String>,
+        /// Check every installation with an exact game or store ID
+        #[arg(long)]
+        all: bool,
+        /// Install compatible components and maintain them during launch
+        #[arg(long)]
+        apply: bool,
+    },
     /// Preview or apply a graphics preset, or restore the preceding settings and files
     Preset {
         #[arg(long)]

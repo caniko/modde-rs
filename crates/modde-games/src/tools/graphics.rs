@@ -17,6 +17,9 @@ use tempfile::NamedTempFile;
 use super::{AppliedFiles, ToolApplyPreview, ToolConfig, ToolGameContext, optiscaler, reshade};
 
 mod hdr;
+pub mod maintenance;
+mod release;
+pub use release::Upgrade;
 mod presets;
 mod reshade_setup;
 pub use hdr::HdrOutput;
@@ -227,6 +230,36 @@ pub(super) fn guard_workflow(root: &Path, write: bool, files: &[PathBuf]) -> Res
     );
     check_paths(&state, "optiscaler", root, files)?;
     Ok(guard)
+}
+
+// The Wiki manifest hashes the base INI. Only compare with that backup if
+// the live file is still exactly the loader overlay published by ReShade.
+pub(super) fn loader_base(root: &Path, rel: &Path) -> Result<Option<PathBuf>> {
+    let dir = storage(root)?;
+    let state = read_state(&dir.join("state.json"))?;
+    let Some(loader) = state.loader.get(rel) else {
+        return Ok(None);
+    };
+    if current(&destination(root, rel)?)?.as_ref() != Some(&loader.installed) {
+        return Ok(None);
+    }
+    let digest = loader
+        .original
+        .as_deref()
+        .context("missing loader backup")?;
+    let source = verified_object(&dir, digest)?;
+    Ok(Some(source))
+}
+
+fn verified_object(dir: &Path, digest: &str) -> Result<PathBuf> {
+    let source = dir.join("objects").join(digest);
+    ensure!(
+        digest.len() == 64
+            && digest.bytes().all(|b| b.is_ascii_hexdigit())
+            && hash(&source)? == digest,
+        "invalid graphics backup"
+    );
+    Ok(source)
 }
 
 pub(super) fn check_preview(tool: &str, root: &Path, preview: &mut ToolApplyPreview) -> Result<()> {
@@ -798,6 +831,7 @@ pub async fn revert_tool(
         if let Some(map) = settings.as_object_mut() {
             map.remove("managed_manifest");
             map.remove("_last_applied_settings");
+            map.remove("_auto_release");
         }
         Some((row.enabled && !disable, serde_json::to_string(&settings)?))
     } else {

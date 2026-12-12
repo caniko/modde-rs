@@ -180,7 +180,7 @@ impl GameTool for ReShade {
         }
         super::graphics::check_preview(self.tool_id(), game_dir, &mut preview)?;
         if config.get_str("dll_name") == Some(SIDELOAD) {
-            let target = reshade_target_dir(game_dir, context, config);
+            let target = reshade_target_dir(game_dir, context, config)?;
             let ini = target.strip_prefix(game_dir)?.join("OptiScaler.ini");
             match super::graphics::loader_ini(game_dir, &ini) {
                 Ok(changed) => preview.record_file(ini, changed),
@@ -210,8 +210,13 @@ fn reshade_target_dir(
     game_dir: &Path,
     context: Option<&ToolGameContext>,
     config: &ToolConfig,
-) -> PathBuf {
-    context
+) -> Result<PathBuf> {
+    if let Some(context) = context
+        && (config.get_str("dll_name") == Some(SIDELOAD) || config.get_str("_auto_proxy").is_some())
+    {
+        return super::optiscaler::game_executable_dir(&context.game_id, game_dir);
+    }
+    Ok(context
         .and_then(|context| context.executable_dir.clone())
         .unwrap_or_else(|| {
             let exe_subdir = config.get_str("exe_subdir").unwrap_or("");
@@ -220,7 +225,7 @@ fn reshade_target_dir(
             } else {
                 game_dir.join(exe_subdir)
             }
-        })
+        }))
 }
 
 fn inputs(
@@ -241,7 +246,7 @@ fn inputs(
         "reshade: source directory does not exist: {}",
         source.display()
     );
-    let target = reshade_target_dir(game_dir, context, config);
+    let target = reshade_target_dir(game_dir, context, config)?;
     let relative = target
         .strip_prefix(game_dir)
         .context("ReShade executable outside installation")?;

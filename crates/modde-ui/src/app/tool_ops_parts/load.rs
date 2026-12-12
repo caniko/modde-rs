@@ -185,9 +185,25 @@ pub(crate) fn load_tools_state_blocking(
             )
         })
         .collect::<Vec<_>>();
+    use modde_games::tools::graphics::maintenance;
+    let graphics = game_dir.as_deref().map(|root| {
+        crate::app::block_on(maintenance::maintain(
+            &db,
+            &request.game_id,
+            root,
+            maintenance::Mode::Inspect,
+        ))
+        .unwrap_or_else(|error| maintenance::Dashboard {
+            warnings: vec![error.to_string()],
+            ..Default::default()
+        })
+    });
     let active_tool_id = request
         .previous_active_tool_id
-        .filter(|active| entries.iter().any(|entry| entry.tool_id == *active))
+        .filter(|active| {
+            (active == "graphics" && graphics.is_some())
+                || entries.iter().any(|entry| entry.tool_id == *active)
+        })
         .or_else(|| entries.first().map(|entry| entry.tool_id.clone()));
     let executables =
         crate::app::block_on(db.load_executable_configs(&GameId::from(request.game_id.as_str())))
@@ -197,6 +213,7 @@ pub(crate) fn load_tools_state_blocking(
             .collect();
 
     Ok(ToolLoadSnapshot {
+        graphics,
         entries,
         active_tool_id,
         game_label: Some(request.display_name),
@@ -249,6 +266,21 @@ pub(crate) fn build_tool_ui_entry_blocking(
         persist_normalized_config(db, &typed_game_id, tool, &config);
         setting_specs = tool.settings_schema_for(context, &config);
     }
+    let graphics_context = context.and_then(|ctx| {
+        if tool.tool_id() != "optiscaler"
+            && !(tool.tool_id() == "reshade"
+                && (config.get_str("_auto_proxy").is_some()
+                    || config.get_str("dll_name") == Some("ReShade64.dll")))
+        {
+            return None;
+        }
+        let path = modde_games::tools::optiscaler::game_executable_dir(game_id, game_dir?).ok()?;
+        (ctx.executable_dir.as_ref() != Some(&path)).then(|| modde_games::tools::ToolGameContext {
+            executable_dir: Some(path),
+            ..ctx.clone()
+        })
+    });
+    let context = graphics_context.as_ref().or(context);
     config.set("_game_id", serde_json::json!(game_id));
     apply_derived_tool_settings(&mut config, context);
     let mut apply_pending = tool_apply_is_pending(&config, &applied_files);

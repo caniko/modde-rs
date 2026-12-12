@@ -361,6 +361,85 @@ async fn play_inner(
     result
 }
 
+async fn prepare_graphics(
+    pm: &ProfileManager,
+    games: &[LibraryGame],
+    game: &LibraryGame,
+    standalone: Option<&mut LaunchSettings>,
+) -> Result<()> {
+    use modde_games::tools::graphics::maintenance::{self, Mode};
+    let (Some(graphics_id), Some(root)) =
+        (maintenance::library_id(game), game.install_path.as_deref())
+    else {
+        return Ok(());
+    };
+    if games
+        .iter()
+        .filter(|other| maintenance::library_id(other) == Some(graphics_id))
+        .filter_map(|other| other.install_path.as_deref())
+        .any(|path| {
+            path != root
+                && modde_core::library::normalized_path(path)
+                    != modde_core::library::normalized_path(root)
+        })
+    {
+        eprintln!("Graphics maintenance skipped: multiple installations for {graphics_id}");
+        return Ok(());
+    }
+    let report = match maintenance::maintain(pm.db(), graphics_id, root, Mode::Launch).await {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("Graphics maintenance skipped: {error:#}");
+            // A failed download must not discard the installed proxy's Wine settings.
+            if standalone.is_none() {
+                return Ok(());
+            }
+            maintenance::maintain(pm.db(), graphics_id, root, Mode::Inspect).await?
+        }
+    };
+    for warning in report.warnings {
+        eprintln!("Graphics: {warning}");
+    }
+    let Some(settings) = standalone.filter(|_| !report.versions.is_empty()) else {
+        return Ok(());
+    };
+    let key = GameId::from(graphics_id);
+    for row in pm.db().load_tool_configs(&key).await? {
+        if !row.enabled || !report.versions.contains_key(&row.tool_id) {
+            continue;
+        }
+        let Some(tool) = modde_games::tools::resolve_tool(&row.tool_id) else {
+            continue;
+        };
+        let config = modde_games::tools::ToolConfig {
+            tool_id: row.tool_id,
+            enabled: true,
+            settings: serde_json::from_str(&row.settings_json)?,
+        };
+        for (name, value) in tool.env_vars(&config) {
+            settings.environment.entry(name).or_insert(value);
+        }
+        for dll in tool.wine_dll_overrides(&config) {
+            let overrides = settings
+                .environment
+                .entry("WINEDLLOVERRIDES".into())
+                .or_default();
+            if !overrides.split(';').any(|entry| {
+                entry.split_once('=').is_some_and(|(key, _)| {
+                    key.split(',')
+                        .any(|name| name.trim().eq_ignore_ascii_case(&dll))
+                })
+            }) {
+                if !overrides.is_empty() {
+                    overrides.push(';');
+                }
+                overrides.push_str(&format!("{dll}=n,b"));
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn play_prepared(
     id: &str,
     mut options: PlayOptions,
@@ -520,6 +599,13 @@ async fn play_prepared(
         .iter()
         .map(|path| modde_core::library::lock_file(path))
         .collect::<Result<_>>()?;
+    let standalone =
+        profile_name.is_none() && (boundary.is_some() || settings.executable.is_some());
+    if let Err(error) =
+        prepare_graphics(&pm, &games, game, standalone.then_some(&mut settings)).await
+    {
+        eprintln!("Graphics preparation failed: {error:#}");
+    }
     let profile = if let Some(profile_name) = &profile_name {
         let game_id = game
             .game_id

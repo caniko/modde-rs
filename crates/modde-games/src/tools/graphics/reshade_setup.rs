@@ -14,7 +14,7 @@ use super::{
 };
 use crate::tools::renodx::pe_machine;
 
-fn architecture(dir: &Path) -> Result<&'static str> {
+pub(super) fn architecture(dir: &Path) -> Result<&'static str> {
     let mut arch = None;
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -61,11 +61,8 @@ pub async fn configure_reshade(
     );
     let state = read_state(&dir.join("state.json"))?;
     let game = GameId::from(context.game_id.as_str());
-    let (arch, dll) = select(db, &game, root, context, &state).await?;
-    let exe_dir = context
-        .executable_dir
-        .as_deref()
-        .context("missing game executable directory")?;
+    let exe_dir = optiscaler::game_executable_dir(&context.game_id, root)?;
+    let (arch, dll) = select(db, &game, root, &exe_dir, &state).await?;
     let rel = exe_dir.strip_prefix(root)?;
     super::check_paths(&state, "reshade", root, &[rel.join(dll)])?;
     if dll == SIDELOAD {
@@ -82,13 +79,9 @@ async fn select(
     db: &ModdeDb,
     game: &GameId,
     root: &Path,
-    context: &ToolGameContext,
+    dir: &Path,
     state: &State,
 ) -> Result<(&'static str, &'static str)> {
-    let dir = context
-        .executable_dir
-        .as_deref()
-        .context("missing game executable directory")?;
     let rel = dir.strip_prefix(root)?;
     let dxgi = rel.join("dxgi.dll");
     destination(root, &dxgi)?;
@@ -274,15 +267,11 @@ impl Transaction<'_> {
             return Ok(());
         }
         let context = context.context("ReShade setup requires a game installation")?;
+        let dir = optiscaler::game_executable_dir(&context.game_id, self.root)?;
         if config.get_str("_auto_renodx").is_some() {
-            self.check_addons(
-                context
-                    .executable_dir
-                    .as_deref()
-                    .context("missing executable directory")?,
-            )?;
+            self.check_addons(&dir)?;
         }
-        let selected = select(db, game, self.root, context, &self.before).await?;
+        let selected = select(db, game, self.root, &dir, &self.before).await?;
         ensure!(
             selected == (config.get_str("architecture").unwrap_or("64"), dll),
             "graphics layout changed; rerun `tool setup reshade`"
@@ -290,12 +279,7 @@ impl Transaction<'_> {
         if dll != SIDELOAD || !self.before.loader.is_empty() {
             return Ok(());
         }
-        let ini = context
-            .executable_dir
-            .as_deref()
-            .context("missing executable directory")?
-            .strip_prefix(self.root)?
-            .join("OptiScaler.ini");
+        let ini = dir.strip_prefix(self.root)?.join("OptiScaler.ini");
         let path = destination(self.root, &ini)?;
         let mut text = fs::read_to_string(&path)?;
         let original = modde_core::hash::sha256_hex(text.as_bytes());

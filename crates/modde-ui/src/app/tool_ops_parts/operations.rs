@@ -108,7 +108,7 @@ fn revert_tool_for_game_blocking(
         &typed_game_id,
         &game_dir,
         &tool_id,
-        false,
+        matches!(tool_id.as_str(), "reshade" | "optiscaler"),
     ))
     .map_err(|err| err.to_string())?;
     crate::app::block_on(modde_games::launcher::generate_tool_configs(

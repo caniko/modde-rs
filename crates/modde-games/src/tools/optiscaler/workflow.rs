@@ -476,9 +476,17 @@ fn detect_drift(
         );
     }
     for (file, expected) in &stored.hashes {
-        let actual = checked_path(root, file)
-            .ok()
-            .and_then(|path| file_hash_hex(&path).ok());
+        let actual = checked_path(root, file).ok().and_then(|path| {
+            let base = if file
+                .file_name()
+                .is_some_and(|s| s.eq_ignore_ascii_case("OptiScaler.ini"))
+            {
+                crate::tools::graphics::loader_base(root, file).ok()?
+            } else {
+                None
+            };
+            file_hash_hex(base.as_deref().unwrap_or(&path)).ok()
+        });
         if actual.is_none() || actual != *expected {
             notes.push(format!(
                 "Managed file missing or changed: {}",
@@ -1104,7 +1112,7 @@ async fn persist(
     Ok(())
 }
 
-async fn prepare_source(config: &mut ToolConfig) -> Result<()> {
+pub(in crate::tools) async fn prepare_source(config: &mut ToolConfig) -> Result<()> {
     let mut source = resolve_source_dir(config);
     if source.as_ref().is_none_or(|dir| {
         !dir.join("OptiScaler.dll").is_file() || !dir.join("OptiScaler.ini").is_file()

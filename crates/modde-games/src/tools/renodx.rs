@@ -238,7 +238,7 @@ impl Selection {
 
 // The registry includes multiplayer and user-defined games. A Steam ID alone
 // does not establish that it is safe to deploy the full add-on build.
-fn single_player_app(game: &str) -> Option<&'static str> {
+pub(super) fn single_player_app(game: &str) -> Option<&'static str> {
     match game {
         "cyberpunk2077"
         | "witcher3"

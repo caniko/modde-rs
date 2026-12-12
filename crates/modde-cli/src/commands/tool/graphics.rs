@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use modde_core::db::ModdeDb;
 use modde_core::resolver::GameId;
 use modde_games::tools::{
-    GameTool, ToolConfig, ToolSettingKind, graphics, graphics::HdrOutput, renodx,
+    ToolSettingKind, graphics, graphics::HdrOutput, graphics::maintenance, renodx,
 };
 use serde::Deserialize;
 
@@ -14,62 +14,66 @@ use super::{
     unknown_setting_error,
 };
 
-async fn upgrade_reshade(
-    tool: &dyn GameTool,
-    game: &str,
-    mut config: ToolConfig,
-    output: HdrOutput,
-    dry_run: bool,
-) -> Result<Option<ToolConfig>> {
-    renodx::clear_automatic(&mut config.settings);
-    let arch = config
-        .get_str("architecture")
-        .context("missing game architecture")?;
-    let manual = config
-        .get_str("renodx_addon")
-        .is_some_and(|s| !s.is_empty());
-    let addon = if !manual && output == HdrOutput::Active {
-        let candidate = renodx::automatic(game, arch).await?;
-        if candidate.is_none() {
-            println!("  No unique stable single-player RenoDX match; using standard ReShade");
-        }
-        candidate
+pub async fn handle_graphics(game: Option<&str>, apply: bool) -> Result<()> {
+    let db = ModdeDb::open().await?;
+    let settings = modde_core::settings::AppSettings::load();
+    let mut installs = maintenance::installations(&settings)?;
+    if let Some(id) = game {
+        installs.retain(|key, _| key == id);
+        ensure!(!installs.is_empty(), "No matching installation for {id}");
+    }
+    let mode = if apply {
+        maintenance::Mode::Apply
     } else {
-        None
+        maintenance::Mode::Preview
     };
-    let full = manual || addon.is_some();
-    let releases = tool.list_releases().await?;
-    let latest = releases.first().context("no ReShade release")?;
-    let asset = latest
-        .assets
-        .iter()
-        .find(|a| a.name.ends_with("_Addon.exe") == full)
-        .context("no matching ReShade build")?;
-    println!("  Release: {}", asset.name);
-    if let Some(selection) = &addon {
-        println!(
-            "  Automatic RenoDX: {} (single-player only)",
-            selection.name()
-        );
-    } else if manual {
-        println!("  Keeping manually selected RenoDX add-on (single-player only)");
+    let mut failures = 0;
+    for (id, roots) in installs {
+        if roots.len() != 1 {
+            eprintln!("{id}: multiple installations; not changing shared tool settings");
+            failures += 1;
+            continue;
+        }
+        let root = roots.first().context("missing installation")?;
+        println!("{id}: {}", root.display());
+        let result = async {
+            let _lock = if apply {
+                let key = modde_core::library::installation_id("resource", root);
+                Some(modde_core::library::lock_file(
+                    &modde_core::paths::modde_config_dir()
+                        .join("sessions")
+                        .join(format!("{key}.lock")),
+                )?)
+            } else {
+                None
+            };
+            maintenance::maintain(&db, &id, root, mode).await
+        }
+        .await;
+        match result {
+            Ok(report) => {
+                println!("  {} · {}", report.gpu, report.display);
+                for (tool, version) in report.versions {
+                    println!("  {tool}: {version}");
+                }
+                for item in report.recommendations {
+                    println!("  {item}");
+                }
+                for warning in report.warnings {
+                    println!("  Review: {warning}");
+                }
+            }
+            Err(err) => {
+                failures += 1;
+                eprintln!("  Skipped: {err:#}");
+            }
+        }
     }
-    if dry_run {
-        println!("  Installer and add-on binaries are not downloaded during preview");
-        return Ok(None);
-    }
-    let path = match addon {
-        Some(selection) => Some(selection.download(arch).await?),
-        None => None,
-    };
-    config = tool
-        .install_release(game, config, &latest.tag, &asset.name)
-        .await?;
-    if let Some(path) = path {
-        config.set("renodx_addon", serde_json::json!(path));
-        config.set("_auto_renodx", serde_json::json!(path));
-    }
-    Ok(Some(config))
+    ensure!(
+        failures == 0,
+        "{failures} installation(s) could not be processed"
+    );
+    Ok(())
 }
 
 pub(super) async fn setup_reshade(options: super::ToolSetupOptions) -> Result<()> {
@@ -126,15 +130,31 @@ pub(super) async fn setup_reshade(options: super::ToolSetupOptions) -> Result<()
     }
     if let Some(source) = options.local_source_dir {
         renodx::clear_automatic(&mut config.settings);
+        if let Some(settings) = config.settings.as_object_mut() {
+            settings.remove("_auto_release");
+        }
         config.set("source_dir", serde_json::json!(source.canonicalize()?));
     } else if options.upgrade
         || (options.apply && config.get_str("source_dir").is_none_or(str::is_empty))
     {
-        let Some(updated) = upgrade_reshade(tool, game, config, output, options.dry_run).await?
-        else {
+        let selection = graphics::Upgrade::select(game, &config, output).await?;
+        println!("  Release: {}", selection.asset);
+        if let Some(addon) = &selection.addon {
+            println!("  Automatic RenoDX: {} (single-player only)", addon.name());
+        } else if selection.manual {
+            println!("  Keeping manually selected RenoDX add-on (single-player only)");
+        } else if output == HdrOutput::Active {
+            println!("  No unique stable single-player RenoDX match; using standard ReShade");
+        }
+        if options.dry_run {
+            println!("  Installer and add-on binaries are not downloaded during preview");
             return Ok(());
-        };
-        config = updated;
+        }
+        config = selection.install(game, config).await?;
+        config.set(
+            "managed_install_root",
+            serde_json::json!(root.canonicalize()?),
+        );
     }
     ensure!(
         config.get_str("source_dir").is_some_and(|s| !s.is_empty()),

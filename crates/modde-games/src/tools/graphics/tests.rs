@@ -31,7 +31,7 @@ async fn validation_failure_restores_originals_and_does_not_claim_files() {
     assert_eq!(result.unwrap_err().to_string(), "validation failed");
     assert_eq!(fs::read(&ini).unwrap(), b"my settings");
     assert!(!root.join("dxgi.dll").exists());
-    assert!(db.load_all_applied_files(&id).await.unwrap().is_empty());
+    assert_eq!(db.load_all_applied_files(&id).await.unwrap().len(), 0);
     assert!(db.load_tool_config(&id, "reshade").await.unwrap().is_none());
     fs::remove_dir_all(storage(root).unwrap()).unwrap();
 }

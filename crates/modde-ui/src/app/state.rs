@@ -72,6 +72,7 @@ impl SidebarGroup {
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
 pub struct ToolState {
+    pub graphics: Option<modde_games::tools::graphics::maintenance::Dashboard>,
     pub entries: Vec<ToolUiEntry>,
     pub active_tool_id: Option<String>,
     pub game_label: Option<String>,
@@ -412,6 +413,7 @@ pub struct ToolRevertResult {
 
 #[derive(Debug, Clone)]
 pub struct ToolLoadSnapshot {
+    pub graphics: Option<modde_games::tools::graphics::maintenance::Dashboard>,
     pub entries: Vec<ToolUiEntry>,
     pub active_tool_id: Option<String>,
     pub game_label: Option<String>,

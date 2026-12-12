@@ -199,6 +199,9 @@ pub(super) fn apply_optiscaler_release_selection(
     normalized_tag: &str,
     asset: &str,
 ) {
+    if let Some(settings) = config.settings.as_object_mut() {
+        settings.remove("_auto_release");
+    }
     if let Some(channel) = optiscaler_goverlay_channel_for_tag(normalized_tag) {
         config.set(
             "source_mode",

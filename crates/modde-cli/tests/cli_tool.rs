@@ -417,7 +417,7 @@ fn renodx_requires_matching_full_addon_build_and_reverts_with_reshade() {
     ));
     assert!(err(&tool(&fx, &["apply", "reshade"])).contains("mismatched"));
     let bin = install.join("bin/x64");
-    assert!(files_under(&bin).is_empty());
+    assert_eq!(files_under(&bin).len(), 0);
     std::fs::copy(source.join("ReShade64.dll"), &addon).unwrap();
     ok(&tool(&fx, &["apply", "reshade"]));
     assert_eq!(files_under(&bin), ["dxgi.dll", "renodx-test.addon64"]);
@@ -426,7 +426,7 @@ fn renodx_requires_matching_full_addon_build_and_reverts_with_reshade() {
         "absent"
     );
     ok(&tool(&fx, &["revert", "reshade"]));
-    assert!(files_under(&bin).is_empty());
+    assert_eq!(files_under(&bin).len(), 0);
 }
 
 #[test]
