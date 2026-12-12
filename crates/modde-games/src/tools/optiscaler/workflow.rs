@@ -28,7 +28,7 @@ use super::{
     managed_manifest_json,
 };
 use crate::library::{LibraryGame, Store};
-use crate::tools::{AppliedFiles, ToolConfig, ToolGameContext};
+use crate::tools::{AppliedFiles, ToolConfig, ToolGameContext, graphics};
 
 pub use crate::gpu::{GpuArch as OptiScalerHardware, detect_gpu_arch as detect_hardware};
 
@@ -481,7 +481,7 @@ fn detect_drift(
                 .file_name()
                 .is_some_and(|s| s.eq_ignore_ascii_case("OptiScaler.ini"))
             {
-                crate::tools::graphics::loader_base(root, file).ok()?
+                graphics::loader_base(root, file).ok()?
             } else {
                 None
             };
@@ -696,11 +696,6 @@ async fn configure(
         stored.config.clone()
     };
     let executable = target_dir(&root, Some(&context), &config)?;
-    let backup_root = options.backup_data_dir.as_deref().map_or_else(
-        || optiscaler_backup_root(Some(id)),
-        |data_dir| optiscaler_backup_root_in(data_dir, Some(id)),
-    );
-    let existing = inspect(&backup_root, &root, &executable, &stored)?;
     let mut report = OptiScalerConfigureReport {
         game_id: id.into(),
         install_dir: root,
@@ -715,6 +710,27 @@ async fn configure(
         restored_from: None,
         backup_dir: None,
     };
+    if options.action == OptiScalerConfigureAction::Remove
+        && graphics::plan_optiscaler_removal(&mut report, &stored.files)?
+    {
+        if !options.dry_run {
+            graphics::revert_tool(db, &typed_id, &report.install_dir, TOOL, true).await?;
+        }
+        config.enabled = false;
+        graphics::clear_managed_settings(&mut config.settings);
+        report.config = config;
+        return Ok(report);
+    }
+    let backup_root = options.backup_data_dir.as_deref().map_or_else(
+        || optiscaler_backup_root(Some(id)),
+        |data_dir| optiscaler_backup_root_in(data_dir, Some(id)),
+    );
+    let existing = inspect(
+        &backup_root,
+        &report.install_dir,
+        &report.executable_dir,
+        &stored,
+    )?;
     let owned = owned_files(&stored, &report, &existing)?;
     let mut restored_managed = Vec::new();
     match options.action {
@@ -866,7 +882,7 @@ async fn configure(
     }
     report.wine_dll_overrides = wine_override(&config);
     report.config = config;
-    let _guard = match crate::tools::graphics::guard_workflow(
+    let _guard = match graphics::guard_workflow(
         &report.install_dir,
         !options.dry_run,
         &report.write_files,

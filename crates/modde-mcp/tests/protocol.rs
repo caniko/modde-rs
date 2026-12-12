@@ -710,6 +710,93 @@ async fn select_snapshots_the_outgoing_profiles_mod_fingerprint() {
 }
 
 #[tokio::test]
+async fn tool_remove_reverts_graphics_owned_optiscaler_and_disables_it() {
+    use modde_games::tools::{GameTool, graphics, optiscaler::OPTISCALER};
+    let root = tempfile::tempdir().unwrap();
+    let game = root.path().join("game");
+    std::fs::create_dir(&game).unwrap();
+    std::fs::write(root.path().join("OptiScaler.dll"), b"test proxy").unwrap();
+    let ini = game.join("OptiScaler.ini");
+    std::fs::write(&ini, b"original settings").unwrap();
+    std::fs::write(
+        root.path().join("OptiScaler.ini"),
+        b"[Plugins]\nLoadReshade=auto\n",
+    )
+    .unwrap();
+    let id = GameId::from("control-ultimate-edition");
+    let mut settings = AppSettings::default();
+    settings.set_game_path(&id, game.clone());
+    let db = modde_core::ModdeDb::open_at(&root.path().join("db.sqlite"))
+        .await
+        .unwrap();
+    let mut config = OPTISCALER.default_config();
+    config.enabled = true;
+    config.set("source_mode", json!("local_dir"));
+    config.set("local_source_dir", json!(root.path()));
+    config.set("proxy_dll", json!("dxgi.dll"));
+    config.set("enable_optipatcher", json!(false));
+    graphics::apply_tool(&db, &id, &game, None, &mut config, "setup", |_, _| Ok(()))
+        .await
+        .unwrap();
+    let proxy = game.join("dxgi.dll");
+    let (client, server) = session(settings, root.path()).await;
+    // Minimal builds have the dedicated API but no platform tool registry.
+    let (method, mut input) = if modde_games::tools::resolve_tool("optiscaler").is_some() {
+        (
+            "tools_and_exec",
+            json!({"game_id":id.as_str(), "action":"tool_remove", "tool_id":"optiscaler"}),
+        )
+    } else {
+        (
+            "optiscaler_configure",
+            json!({"scope":"game", "game_id":id.as_str(), "action":"remove"}),
+        )
+    };
+    let plan = call(&client, method, input.clone()).await;
+    assert_eq!(plan["blockers"], json!([]));
+    assert_eq!(plan["write_files"], json!(["OptiScaler.ini"]));
+    assert!(
+        plan["remove_files"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("dxgi.dll"))
+    );
+    assert_eq!(std::fs::read(&proxy).unwrap(), b"test proxy");
+    assert_ne!(std::fs::read(&ini).unwrap(), b"original settings");
+    std::fs::write(&proxy, b"user edit").unwrap();
+    let blocked = call(
+        &client,
+        "optiscaler_configure",
+        json!({"scope":"game", "game_id":id.as_str(), "action":"remove"}),
+    )
+    .await;
+    assert!(
+        blocked["blockers"]
+            .to_string()
+            .contains("modified outside modde")
+    );
+    assert_eq!(std::fs::read(&proxy).unwrap(), b"user edit");
+    std::fs::write(&proxy, b"test proxy").unwrap();
+    input["dry_run"] = json!(false);
+    call(&client, method, input).await;
+    assert!(!proxy.exists());
+    assert_eq!(std::fs::read(&ini).unwrap(), b"original settings");
+    assert!(
+        !db.load_tool_config(&id, "optiscaler")
+            .await
+            .unwrap()
+            .unwrap()
+            .enabled
+    );
+    assert_eq!(
+        db.load_applied_files(&id, "optiscaler").await.unwrap(),
+        Vec::<String>::new()
+    );
+    client.cancel().await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn optiscaler_audit_and_configure_and_wabbajack_readiness() {
     let root = tempfile::tempdir().unwrap();
     let game = root.path().join("control");

@@ -242,6 +242,46 @@ fn graphics_lock(dir: &Path) -> Result<GraphicsLock> {
     Ok(GraphicsLock(lock))
 }
 
+// Both MCP removal commands use the Wiki workflow, but only graphics
+// transactions know which files to restore rather than delete.
+pub(super) fn plan_optiscaler_removal(
+    report: &mut optiscaler::OptiScalerConfigureReport,
+    applied: &BTreeSet<PathBuf>,
+) -> Result<bool> {
+    let root = &report.install_dir;
+    let dir = storage(root)?;
+    let state = read_state(&dir.join("state.json"))?;
+    let mut owned = state
+        .files
+        .iter()
+        .filter(|(_, file)| file.tool == "optiscaler")
+        .peekable();
+    if owned.peek().is_none() {
+        return Ok(false);
+    }
+    if report.dry_run {
+        if dir.join("pending.json").try_exists()? {
+            report.blockers.push("graphics recovery required".into());
+        }
+        if let Err(error) = check_paths(&state, "optiscaler", root, &[]) {
+            report.blockers.push(error.to_string());
+        }
+        if !owned.clone().map(|(path, _)| path).eq(applied) {
+            report
+                .blockers
+                .push("OptiScaler ownership cannot be verified for this installation".into());
+        }
+    }
+    for (path, file) in owned {
+        if file.original.is_some() {
+            report.write_files.push(path.clone());
+        } else {
+            report.remove_files.push(path.clone());
+        }
+    }
+    Ok(true)
+}
+
 // The Wiki workflow keeps its own backups. Serialize writers and protect
 // managed rollback data without creating a lock during previews.
 pub(super) fn guard_workflow(
@@ -846,6 +886,14 @@ async fn check_legacy(db: &ModdeDb, game: &GameId, files: &Files) -> Result<()> 
     Ok(())
 }
 
+pub(super) fn clear_managed_settings(settings: &mut serde_json::Value) {
+    if let Some(map) = settings.as_object_mut() {
+        map.remove("managed_manifest");
+        map.remove("_last_applied_settings");
+        map.remove("_auto_release");
+    }
+}
+
 /// Restore prior files and clear only this tool's index, optionally disabling it.
 pub async fn revert_tool(
     db: &ModdeDb,
@@ -871,11 +919,7 @@ pub async fn revert_tool(
         if tool == "reshade" {
             super::renodx::clear_automatic(&mut settings);
         }
-        if let Some(map) = settings.as_object_mut() {
-            map.remove("managed_manifest");
-            map.remove("_last_applied_settings");
-            map.remove("_auto_release");
-        }
+        clear_managed_settings(&mut settings);
         Some((row.enabled && !disable, serde_json::to_string(&settings)?))
     } else {
         None
