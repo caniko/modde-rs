@@ -495,6 +495,70 @@ fn optiscaler_source(source: &Path) {
     );
 }
 
+#[tokio::test]
+async fn optiscaler_manual_source_replaces_automatic_selection_before_apply() {
+    for setup in [true, false] {
+        let (fx, install) = sandbox();
+        let source = fx.root().join("manual");
+        optiscaler_source(&source);
+        let db = modde_core::ModdeDb::open_at(&fx.data_dir().join("modde.db"))
+            .await
+            .unwrap();
+        let settings = serde_json::json!({
+            "optiscaler_profile": "community-dxgi",
+            "source_mode": "github_release",
+            "release_tag": "official:v0.9.5",
+            "_auto_release": "official:v0.9.5",
+            "managed_install_root": install,
+        });
+        db.save_tool_config(
+            &GameId::from(GAME),
+            "optiscaler",
+            true,
+            &settings.to_string(),
+        )
+        .await
+        .unwrap();
+        if setup {
+            ok(&tool(
+                &fx,
+                &[
+                    "setup",
+                    "optiscaler",
+                    "--local-source-dir",
+                    source.to_str().unwrap(),
+                    "--apply",
+                    "--yes",
+                ],
+            ));
+        } else {
+            ok(&tool(
+                &fx,
+                &[
+                    "configure",
+                    "optiscaler",
+                    "--",
+                    "source_mode=local_dir",
+                    &format!("local_source_dir={}", source.display()),
+                ],
+            ));
+            ok(&tool(&fx, &["apply", "optiscaler"]));
+        }
+        let show = json(&tool(&fx, &["show", "optiscaler", "--json"]));
+        let saved = &show["savedSettings"];
+        assert_eq!(saved["source_mode"], "local_dir");
+        assert!(saved.get("_auto_release").is_none());
+        assert_eq!(
+            saved["managed_install_root"],
+            settings["managed_install_root"]
+        );
+        assert_eq!(
+            std::fs::read(install.join("bin/x64/dxgi.dll")).unwrap(),
+            b"x"
+        );
+    }
+}
+
 #[test]
 fn optiscaler_local_setup_applies_and_reverts() {
     let (fx, install) = sandbox();

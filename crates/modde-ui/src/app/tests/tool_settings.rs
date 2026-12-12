@@ -322,6 +322,53 @@ fn optiscaler_apply_preserves_stellar_blade_selected_release() {
     assert_eq!(saved["enable_optipatcher"], false);
 }
 
+#[cfg(any(
+    all(target_os = "linux", feature = "linux-integrations"),
+    all(target_os = "windows", feature = "windows-integrations")
+))]
+#[tokio::test]
+async fn optiscaler_ui_keeps_automatic_updates_until_manual_source_selection() {
+    let db = modde_core::ModdeDb::open_memory().await.unwrap();
+    let game = GameId::from("stellar-blade");
+    let settings = serde_json::json!({
+        "source_mode": "github_release",
+        "release_tag": "official:v0.9.5",
+        "_auto_release": "official:v0.9.5",
+        "managed_install_root": "first"
+    });
+    db.save_tool_config(&game, "optiscaler", false, &settings.to_string())
+        .await
+        .unwrap();
+    for (key, value) in [("hardware_tuning", "manual"), ("source_mode", "local_dir")] {
+        crate::app::tool_settings::save_tool_setting_for_game(
+            db.clone(),
+            "stellar-blade".into(),
+            "optiscaler".into(),
+            key.into(),
+            serde_json::json!(value),
+            None,
+            Vec::new(),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        let row = db
+            .load_tool_config(&game, "optiscaler")
+            .await
+            .unwrap()
+            .unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&row.settings_json).unwrap();
+        assert_eq!(saved[key], value);
+        assert_eq!(saved["managed_install_root"], "first");
+        if key == "hardware_tuning" {
+            assert_eq!(saved["_auto_release"], "official:v0.9.5");
+        } else {
+            assert!(saved.get("_auto_release").is_none());
+            assert_eq!(saved["release_tag"], "");
+        }
+    }
+}
+
 #[test]
 fn unavailable_tool_toggle_leaves_settings_untouched() {
     let _guard = db_lock();

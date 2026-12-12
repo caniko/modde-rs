@@ -70,6 +70,7 @@ pub use paths::{
 };
 pub use profiles::{
     apply_game_defaults, apply_profile_by_id, managed_manifest_json, managed_paths_from_config,
+    record_manual_setting,
 };
 pub use releases::{
     install_latest_optipatcher, install_optiscaler_release_asset,

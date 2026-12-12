@@ -332,6 +332,8 @@ Where OptiScaler files come from is chosen with `source_mode`:
 | `goverlay_fgmod` | GOverlay fgmod directory | An existing local `~/.local/share/goverlay/fgmod` install (the default) |
 | `local_dir` | Local OptiScaler directory | A folder you point at with `local_source_dir`, containing `OptiScaler.dll` |
 
+Choosing a source or pinning a release in the CLI or **Tools** stops automatic OptiScaler updates for that installation. Changing hardware tuning alone keeps automatic updates enabled.
+
 When `source_mode = goverlay_builds`, a `goverlay_channel` setting selects `edge` (bleeding-edge), `stable`, `master`, or `any`. Bleeding-edge FSR 4.0.2-capable builds are typically distributed through the GOverlay builds feed rather than official OptiScaler releases.
 
 ### Releases: list and install

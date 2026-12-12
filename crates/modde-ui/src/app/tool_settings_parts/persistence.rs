@@ -91,6 +91,7 @@ fn apply_optiscaler_setting_side_effects(
     option_catalog: &mut ToolOptionCatalog,
     optiscaler_releases: &[modde_games::tools::ToolReleaseSummary],
 ) {
+    modde_games::tools::optiscaler::record_manual_setting(config, key);
     if key == "optiscaler_profile"
         && let Some(profile_id) = config.get_str("optiscaler_profile").map(str::to_string)
     {

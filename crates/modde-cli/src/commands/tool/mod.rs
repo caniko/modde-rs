@@ -1222,6 +1222,9 @@ fn set_config_value(config: &mut ToolConfig, key: &str, value: serde_json::Value
         set_nested_ini_override(config, path, value);
     } else {
         config.set(key, value);
+        if config.tool_id == "optiscaler" {
+            modde_games::tools::optiscaler::record_manual_setting(config, key);
+        }
     }
 }
 
@@ -1397,6 +1400,9 @@ pub async fn handle_configure(
                 .map(|obj| obj.remove(reset_key));
             println!("  {reset_key} = (removed)");
         }
+        if tool_id == "optiscaler" {
+            modde_games::tools::optiscaler::record_manual_setting(&mut config, reset_key);
+        }
     }
 
     let settings_json = serde_json::to_string(&config.settings)?;
@@ -1539,7 +1545,7 @@ async fn configure_optiscaler_source(
     options: &ToolSetupOptions,
 ) -> Result<()> {
     if let Some(path) = &options.local_source_dir {
-        config.set("source_mode", serde_json::json!("local_dir"));
+        set_config_value(config, "source_mode", serde_json::json!("local_dir"));
         config.set(
             "local_source_dir",
             serde_json::json!(path.display().to_string()),
@@ -1555,7 +1561,7 @@ async fn configure_optiscaler_source(
     match options.source.as_str() {
         "local" => anyhow::bail!("--source local requires --local-source-dir"),
         "fgmod" => {
-            config.set("source_mode", serde_json::json!("goverlay_fgmod"));
+            set_config_value(config, "source_mode", serde_json::json!("goverlay_fgmod"));
             return Ok(());
         }
         "official" if options.upgrade => {
@@ -1644,7 +1650,7 @@ fn apply_release_selection_to_config(config: &mut ToolConfig, tag: &str, asset: 
     } else {
         config.set("source_mode", serde_json::json!("github_release"));
     }
-    config.set("release_tag", serde_json::json!(tag));
+    set_config_value(config, "release_tag", serde_json::json!(tag));
     config.set("release_asset", serde_json::json!(asset));
 }
 
