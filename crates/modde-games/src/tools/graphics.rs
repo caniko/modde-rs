@@ -219,7 +219,19 @@ fn check_paths(state: &State, tool: &str, root: &Path, files: &[PathBuf]) -> Res
     Ok(())
 }
 
-fn graphics_lock(dir: &Path) -> Result<File> {
+pub(super) struct GraphicsLock(File);
+
+impl Drop for GraphicsLock {
+    fn drop(&mut self) {
+        // A concurrent fork can keep the file description alive until exec.
+        // Closing our descriptor alone would leave the next transaction locked out.
+        if let Err(error) = self.0.unlock() {
+            tracing::warn!(%error, "could not release graphics lock");
+        }
+    }
+}
+
+fn graphics_lock(dir: &Path) -> Result<GraphicsLock> {
     let lock = File::options()
         .create(true)
         .truncate(false)
@@ -227,12 +239,16 @@ fn graphics_lock(dir: &Path) -> Result<File> {
         .open(dir.join("lock"))?;
     lock.try_lock()
         .context("another graphics transaction is active")?;
-    Ok(lock)
+    Ok(GraphicsLock(lock))
 }
 
 // The Wiki workflow keeps its own backups. Serialize writers and protect
 // managed rollback data without creating a lock during previews.
-pub(super) fn guard_workflow(root: &Path, write: bool, files: &[PathBuf]) -> Result<Option<File>> {
+pub(super) fn guard_workflow(
+    root: &Path,
+    write: bool,
+    files: &[PathBuf],
+) -> Result<Option<GraphicsLock>> {
     let dir = storage(root)?;
     let guard = if write {
         fs::create_dir_all(&dir)?;
@@ -308,7 +324,7 @@ pub(super) fn check_preview(tool: &str, root: &Path, preview: &mut ToolApplyPrev
 struct Transaction<'a> {
     root: &'a Path,
     dir: PathBuf,
-    _lock: File,
+    _lock: GraphicsLock,
     before: State,
     next: State,
     pending: bool,

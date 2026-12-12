@@ -36,6 +36,22 @@ async fn validation_failure_restores_originals_and_does_not_claim_files() {
     fs::remove_dir_all(storage(root).unwrap()).unwrap();
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn graphics_lock_ends_with_the_writer_even_if_a_child_inherits_the_descriptor() {
+    let dir = tempfile::tempdir().unwrap();
+    let writer = super::graphics_lock(dir.path()).unwrap();
+    // A duplicate shares the open file description, just like a fork before exec.
+    let inherited = writer.0.try_clone().unwrap();
+    assert!(super::graphics_lock(dir.path()).is_err());
+    drop(writer);
+
+    let next = super::graphics_lock(dir.path()).unwrap();
+    drop(inherited);
+    assert!(super::graphics_lock(dir.path()).is_err());
+    drop(next);
+}
+
 #[tokio::test]
 async fn update_keeps_first_backup_and_revert_refuses_user_edits() {
     let game = tempfile::tempdir().unwrap();
@@ -58,7 +74,10 @@ async fn update_keeps_first_backup_and_revert_refuses_user_edits() {
     let error = revert_tool(&db, &id, root, "reshade", false)
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("modified outside modde"));
+    assert!(
+        error.to_string().contains("modified outside modde"),
+        "{error:#}"
+    );
     assert_eq!(fs::read(&dll).unwrap(), b"another tool");
     assert_eq!(fs::read(&ini).unwrap(), b"version two");
     fs::write(&dll, b"new proxy").unwrap();
