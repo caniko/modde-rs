@@ -1,5 +1,5 @@
-//! `RenoDX` is a `ReShade` add-on. Match the upstream `games-index.json` by Steam ID,
-//! then resolve the exact binary and its digest from the same GitHub release.
+//! The snapshot index supplies compatibility data. Only pins in modde can
+//! authorize automatic deployment of a game-specific `RenoDX` binary.
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -261,6 +261,59 @@ fn unique_asset(assets: Vec<Asset>, arch: &str) -> Option<Asset> {
     matched.next().is_none().then_some(first)
 }
 
+// Stable, unique single-player matches from the 2026-11-12 snapshot. Review
+// the actual binaries before updating these pins in a signed source change.
+fn pinned_digest(app: &str, name: &str) -> Result<&'static str> {
+    Ok(match (app, name) {
+        ("1091500", "renodx-cp2077.addon64") => {
+            "09083ee4f4f5e5b1320c04a04acd4f277be409ac403c76dbfd527b38d38cde5c"
+        }
+        ("292030", "renodx-thewitcher3.addon64") => {
+            "8d5f869814fe279c25e899d5d2c49933c265e9828393ecf1e9fa1569410b7a61"
+        }
+        ("377160", "renodx-fallout4.addon64") => {
+            "18ab4c2b8fc987c5b47fe83a852b24c41f66577e81d922bae208034c04d954ce"
+        }
+        ("1716740", "renodx-starfield.addon64") => {
+            "2c92fb38cc583295def8c2deba58b235e1650a32085ee4a0e99cf1b4312c4281"
+        }
+        _ => anyhow::bail!("No trusted RenoDX build for Steam app {app}: {name}"),
+    })
+}
+
+fn verify_pin(app: &str, name: &str, digest: &str) -> Result<()> {
+    let expected = pinned_digest(app, name)?;
+    ensure!(
+        digest == expected,
+        "RenoDX SHA-256 mismatch for {name}; update modde before upgrading"
+    );
+    Ok(())
+}
+
+pub(super) fn verify_automatic_file(
+    game: Option<&str>,
+    config: &super::ToolConfig,
+    path: &Path,
+    digest: &str,
+) -> Result<()> {
+    let Some(auto) = config.get_str("_auto_renodx") else {
+        return Ok(());
+    };
+    if config.get_str("renodx_addon") != Some(auto)
+        || path.file_name() != Path::new(auto).file_name()
+    {
+        return Ok(());
+    }
+    let app = game
+        .and_then(single_player_app)
+        .context("No verified game for automatic RenoDX")?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("invalid RenoDX filename")?;
+    verify_pin(app, name, digest)
+}
+
 /// Only automatically select a unique, stable, game-specific single-player add-on.
 pub async fn automatic(game: &str, arch: &str) -> Result<Option<Selection>> {
     let Some(app) = single_player_app(game) else {
@@ -270,7 +323,7 @@ pub async fn automatic(game: &str, arch: &str) -> Result<Option<Selection>> {
     let Some(asset) = unique_asset(assets, arch) else {
         return Ok(None);
     };
-    asset.sha256()?;
+    verify_pin(app, &asset.name, asset.sha256()?)?;
     Ok(Some(Selection { client, asset }))
 }
 
@@ -336,6 +389,21 @@ mod tests {
             );
             assert!(settings.get("_auto_renodx").is_none());
         }
+    }
+
+    #[test]
+    fn snapshot_cannot_authorize_a_replacement_or_cross_game_addon() {
+        let name = "renodx-cp2077.addon64";
+        let replacement = modde_core::hash::sha256_hex(b"new snapshot bytes");
+        let asset = super::Asset {
+            name: name.into(),
+            size: 18,
+            digest: Some(format!("sha256:{replacement}")),
+        };
+        assert!(super::verify_pin("1091500", name, asset.sha256().unwrap()).is_err());
+        let trusted = super::pinned_digest("1091500", name).unwrap();
+        assert!(super::verify_pin("292030", name, trusted).is_err());
+        assert!(super::verify_pin("1091500", "renodx-cp2077.addon32", trusted).is_err());
     }
 
     #[test]

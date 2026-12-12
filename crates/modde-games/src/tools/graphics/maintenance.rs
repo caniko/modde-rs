@@ -308,7 +308,8 @@ async fn maintain_installation(
                 if file.tool != tool {
                     continue;
                 }
-                let Err(reason) = super::verify_payload(config, path, &file.installed) else {
+                let Err(reason) = super::verify_payload(Some(id), config, path, &file.installed)
+                else {
                     continue;
                 };
                 let name = if tool == "reshade" {

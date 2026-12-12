@@ -160,6 +160,43 @@ fn pe(machine: u16, dll: bool) -> [u8; 128] {
     bytes
 }
 
+#[cfg(feature = "cyberpunk")]
+#[test]
+fn staged_automatic_renodx_must_match_the_pin_even_with_valid_dll_headers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let bin = root.join("bin/x64");
+    fs::create_dir_all(&bin).unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let addon = source.path().join("renodx-cp2077.addon64");
+    fs::write(&addon, pe(0x8664, true)).unwrap();
+    fs::write(source.path().join("dxgi.dll"), pe(0x8664, true)).unwrap();
+    let mut config = RESHADE.default_config();
+    config.set("source_dir", json!(source.path()));
+    config.set("addon_support", json!(true));
+    config.set("renodx_addon", json!(addon));
+    config.set("_auto_renodx", json!(addon));
+    let mut context =
+        ToolGameContext::from_parts("cyberpunk2077", "Cyberpunk", Some(root.clone()), None);
+    context.executable_dir = Some(bin.clone());
+    let error = RESHADE
+        .apply_for(&root, Some(&context), &config)
+        .unwrap_err();
+    assert!(error.to_string().contains("RenoDX SHA-256 mismatch"));
+    assert!(!bin.join("dxgi.dll").exists());
+    assert!(!bin.join("renodx-cp2077.addon64").exists());
+    config
+        .settings
+        .as_object_mut()
+        .unwrap()
+        .remove("_auto_renodx");
+    RESHADE.apply_for(&root, Some(&context), &config).unwrap();
+    assert_eq!(
+        fs::read(bin.join("renodx-cp2077.addon64")).unwrap(),
+        pe(0x8664, true)
+    );
+}
+
 #[tokio::test]
 async fn launch_rejects_untrusted_legacy_proxy_without_masking_ini_drift_or_undoing_rollback() {
     let tmp = tempfile::tempdir().unwrap();

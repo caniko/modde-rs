@@ -83,12 +83,18 @@ pub(super) fn hash(path: &Path) -> Result<String> {
     Ok(result)
 }
 
-fn verify_payload(config: &ToolConfig, path: &Path, digest: &str) -> Result<()> {
+fn verify_payload(
+    game: Option<&str>,
+    config: &ToolConfig,
+    path: &Path,
+    digest: &str,
+) -> Result<()> {
     match config.tool_id.as_str() {
         "reshade" => {
             if let Some(expected) = reshade::proxy_digest(config, path)? {
                 ensure!(digest == expected, "ReShade proxy SHA-256 mismatch");
             }
+            super::renodx::verify_automatic_file(game, config, path, digest)?;
         }
         "optiscaler" if config.get_str("_auto_release").is_some() => {
             optiscaler::managed::verify_file(config, path, digest)?;
@@ -441,7 +447,12 @@ impl<'a> Transaction<'a> {
             let dest = destination(self.root, path)?;
             let src = destination(stage.path(), path)?;
             let installed = hash(&src)?;
-            verify_payload(config, path, &installed)?;
+            verify_payload(
+                context.map(|ctx| ctx.game_id.as_str()),
+                config,
+                path,
+                &installed,
+            )?;
             let original = if let Some(previous) = self.before.files.get(path) {
                 ensure!(
                     previous.tool == tool,

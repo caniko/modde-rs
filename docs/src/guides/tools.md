@@ -251,6 +251,8 @@ modde tool revert reshade --game cyberpunk2077
 
 On Linux, setup checks the current HDR signal on every enabled display. Monitor capability alone isn't enough. If all outputs use HDR and a known single-player game has exactly one stable RenoDX match for its architecture, an upgrade installs that add-on and the full ReShade build. Modde sets `PROTON_ENABLE_HDR=1` for that game while HDR output is active. Setup doesn't change desktop or monitor settings.
 
+Automatic RenoDX selection also requires a trusted hash for that game and filename in modde. If a snapshot changes, modde won't install the replacement until a modde update includes its hash. Explicit snapshot downloads use the GitHub release digest instead.
+
 SDR, mixed or unreadable outputs select standard ReShade. Run `--upgrade` again after changing displays to update the selection. This removes a previously automatic add-on but preserves a manually selected one and its full add-on build.
 
 Setup checks the Windows executables in the game's executable directory. If they disagree on bitness, configure ReShade manually. Setup uses `dxgi.dll` when free. If an enabled, verified 64-bit OptiScaler installation owns `dxgi.dll`, modde instead [loads ReShade through OptiScaler](https://github.com/optiscaler/OptiScaler/wiki/Compatibility-with-other-mods-%28Reshade,-SpecialK%29#reshade). It installs `ReShade64.dll` and changes `[Plugins] LoadReshade=auto` to `true` without adding another Wine override. An explicit `false` or unknown proxy blocks setup.
