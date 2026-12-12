@@ -58,14 +58,15 @@ macos-integrations = ["dep:which"]
 windows-integrations = ["modde-core/windows-integrations", "dep:which"]
 
 [dependencies]
-tempfile = { workspace = true }
 modde-core = { workspace = true }
 fomod-oxide = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 serde_yaml_ng = { workspace = true, optional = true }
 toml = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true }
 reqwest = { workspace = true, features = ["query"] }
 zip = { workspace = true }
@@ -80,6 +81,7 @@ open = { workspace = true }
 xxhash-rust = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+drm = { workspace = true }
 libc = { workspace = true }
 
 [dev-dependencies]

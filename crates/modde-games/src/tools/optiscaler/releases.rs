@@ -332,13 +332,17 @@ pub(super) fn release_assets_named(
 }
 
 pub(super) async fn download_release_asset(asset: &ToolReleaseAsset, dest: &Path) -> Result<()> {
+    download(&asset.download_url, dest, u64::MAX).await
+}
+
+pub(super) async fn download(url: &str, dest: &Path, mut remaining: u64) -> Result<()> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("failed to create {}", parent.display()))?;
     }
     let client = Client::new();
     let response = client
-        .get(&asset.download_url)
+        .get(url)
         .header("User-Agent", "modde")
         .send()
         .await?
@@ -348,7 +352,11 @@ pub(super) async fn download_release_asset(asset: &ToolReleaseAsset, dest: &Path
         .with_context(|| format!("failed to create {}", dest.display()))?;
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
-        file.write_all(&chunk?).await?;
+        let chunk = chunk?;
+        remaining = remaining
+            .checked_sub(chunk.len() as u64)
+            .context("OptiScaler download exceeds expected size")?;
+        file.write_all(&chunk).await?;
     }
     file.flush().await?;
     Ok(())

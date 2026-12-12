@@ -119,6 +119,10 @@ impl GamePlugin for DeathStrandingDc {
     }
 
     fn deploy_to_install(&self, staging: &Path, install: &Path) -> Result<()> {
+        let overlay = staging.join("__dll_overlay__");
+        if overlay.try_exists()? {
+            crate::tools::graphics::check_root_overlay(&overlay, install)?;
+        }
         let data = self.mod_root(install)?;
         std::fs::create_dir_all(&data)?;
         for entry in std::fs::read_dir(staging)? {

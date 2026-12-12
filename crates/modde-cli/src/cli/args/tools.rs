@@ -106,6 +106,38 @@ pub(crate) enum PatcherAction {
 
 #[derive(Subcommand)]
 pub(crate) enum ToolAction {
+    /// Check installed graphics components or enable automatic maintenance
+    Graphics {
+        #[arg(long, required_unless_present = "all", conflicts_with = "all")]
+        game: Option<String>,
+        /// Check every installation with an exact game or store ID
+        #[arg(long)]
+        all: bool,
+        /// Install compatible components and maintain them during launch
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Preview or apply a graphics preset, or restore the preceding settings and files
+    Preset {
+        #[arg(long)]
+        game: String,
+        /// TOML file containing one table per tool
+        #[arg(long, required_unless_present = "revert", conflicts_with = "revert")]
+        apply: Option<PathBuf>,
+        /// Undo the active preset without requiring its source file
+        #[arg(long)]
+        revert: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// List `RenoDX` add-ons or select an explicit snapshot for `ReShade` (single-player only)
+    Renodx {
+        #[arg(long)]
+        game: String,
+        /// Download and configure this exact release asset; apply `ReShade` separately
+        #[arg(long)]
+        asset: Option<String>,
+    },
     /// Run an external tool with overwrite capture
     Run {
         /// Path to executable
@@ -266,14 +298,14 @@ pub(crate) enum ToolAction {
     },
     /// Guided setup for a game tool without opening the GUI
     Setup {
-        /// Tool ID currently supported: optiscaler
+        /// Tool ID: optiscaler or reshade
         tool_id: String,
         #[arg(long)]
         game: String,
         /// `OptiScaler` profile ID, e.g. community-dxgi
         #[arg(long)]
         profile: Option<String>,
-        /// Source: auto, goverlay-edge, goverlay-stable, official, fgmod, local
+        /// Source: auto or local; `OptiScaler` also accepts goverlay-edge, goverlay-stable, official, fgmod
         #[arg(long, default_value = "auto")]
         source: String,
         /// Release tag to select, e.g. goverlay-edge:edge-2026.07.08-6db79966
@@ -282,13 +314,13 @@ pub(crate) enum ToolAction {
         /// Release asset to select/install, e.g. optiscaler-edge.7z
         #[arg(long)]
         release_asset: Option<String>,
-        /// Local `OptiScaler` source directory when --source local
+        /// Local tool source directory when --source local
         #[arg(long)]
         local_source_dir: Option<PathBuf>,
         /// Hardware tuning policy: auto or manual
         #[arg(long, default_value = "auto")]
         hardware_tuning: String,
-        /// Install/select the newest matching release. Without this, setup reuses cached/current sources.
+        /// Install the newest matching release. For `ReShade`, also apply it unless --dry-run.
         #[arg(long)]
         upgrade: bool,
         /// Apply files after configuring and validating preview

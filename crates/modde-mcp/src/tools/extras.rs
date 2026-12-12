@@ -276,6 +276,19 @@ async fn tools_and_exec(state: &State, input: ToolInput) -> Result<Value> {
             "missing tool inputs: {:?}",
             plan.missing_inputs
         );
+        if id == "reshade" {
+            tools::graphics::apply_tool(
+                state.db(),
+                &game,
+                &root,
+                Some(&context),
+                &mut config,
+                "mcp:apply",
+                |_, _| Ok(()),
+            )
+            .await?;
+            return Ok(json!({"tool": id, "enabled": true}));
+        }
         let files = tool.apply_for(&root, Some(&context), &config)?;
         let paths = files
             .files
@@ -286,6 +299,10 @@ async fn tools_and_exec(state: &State, input: ToolInput) -> Result<Value> {
     } else {
         if !write {
             return Ok(json!({"dry_run": true, "remove_files": applied}));
+        }
+        if id == "reshade" {
+            tools::graphics::revert_tool(state.db(), &game, &root, &id, true).await?;
+            return Ok(json!({"tool": id, "enabled": false}));
         }
         ensure!(
             applied.iter().all(|p| Path::new(p)

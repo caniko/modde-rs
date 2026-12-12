@@ -2,7 +2,8 @@
 use super::runtime::dirs;
 use super::*;
 
-pub(super) fn game_executable_dir(game_id: &str, game_dir: &Path) -> Result<PathBuf> {
+/// Directory for the verified graphics profile, which can differ from the default game executable.
+pub fn game_executable_dir(game_id: &str, game_dir: &Path) -> Result<PathBuf> {
     if let Some(entry) = super::wiki::lookup_by_game_id(game_id)
         && !entry.exe_subdir_hint.is_empty()
     {

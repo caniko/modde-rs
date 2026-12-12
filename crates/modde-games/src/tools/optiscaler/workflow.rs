@@ -21,14 +21,14 @@ use super::hardware::apply_hardware_defaults_for_arch;
 use super::ini::effective_optiscaler_ini_overrides;
 use super::paths::{optipatcher_asi_source, proxy_name, resolve_source_dir, target_dir};
 use super::profiles::apply_optiscaler_profile_metadata;
-use super::scan::{file_hash_hex, managed_paths_for_executable_dir, normalize_rel_path};
+use super::scan::{file_hash_hex, normalize_rel_path, scan_in_installation};
 use super::wiki::{self, OptiScalerWikiEntry};
 use super::{
     OptiScalerDetectedFile, OptiScalerInstallState, OptiScalerVersionIdentity,
-    managed_manifest_json, scan_optiscaler_install_in_dir,
+    managed_manifest_json,
 };
 use crate::library::{LibraryGame, Store};
-use crate::tools::{AppliedFiles, ToolConfig, ToolGameContext};
+use crate::tools::{AppliedFiles, ToolConfig, ToolGameContext, graphics};
 
 pub use crate::gpu::{GpuArch as OptiScalerHardware, detect_gpu_arch as detect_hardware};
 
@@ -448,8 +448,7 @@ fn inspect(
     dir: &Path,
     stored: &Stored,
 ) -> Result<OptiScalerInstallState> {
-    let paths = managed_paths_for_executable_dir(root, dir, &stored.managed_paths());
-    let mut detected = scan_optiscaler_install_in_dir(dir, &paths)?;
+    let mut detected = scan_in_installation(root, dir, &stored.managed_paths())?;
     detected.latest_backup = backup_for_executable_in(backup_root, dir);
     Ok(detected)
 }
@@ -477,9 +476,17 @@ fn detect_drift(
         );
     }
     for (file, expected) in &stored.hashes {
-        let actual = checked_path(root, file)
-            .ok()
-            .and_then(|path| file_hash_hex(&path).ok());
+        let actual = checked_path(root, file).ok().and_then(|path| {
+            let base = if file
+                .file_name()
+                .is_some_and(|s| s.eq_ignore_ascii_case("OptiScaler.ini"))
+            {
+                graphics::loader_base(root, file).ok()?
+            } else {
+                None
+            };
+            file_hash_hex(base.as_deref().unwrap_or(&path)).ok()
+        });
         if actual.is_none() || actual != *expected {
             notes.push(format!(
                 "Managed file missing or changed: {}",
@@ -689,11 +696,6 @@ async fn configure(
         stored.config.clone()
     };
     let executable = target_dir(&root, Some(&context), &config)?;
-    let backup_root = options.backup_data_dir.as_deref().map_or_else(
-        || optiscaler_backup_root(Some(id)),
-        |data_dir| optiscaler_backup_root_in(data_dir, Some(id)),
-    );
-    let existing = inspect(&backup_root, &root, &executable, &stored)?;
     let mut report = OptiScalerConfigureReport {
         game_id: id.into(),
         install_dir: root,
@@ -708,6 +710,27 @@ async fn configure(
         restored_from: None,
         backup_dir: None,
     };
+    if options.action == OptiScalerConfigureAction::Remove
+        && graphics::plan_optiscaler_removal(&mut report, &stored.files)?
+    {
+        if !options.dry_run {
+            graphics::revert_tool(db, &typed_id, &report.install_dir, TOOL, true).await?;
+        }
+        config.enabled = false;
+        graphics::clear_managed_settings(&mut config.settings);
+        report.config = config;
+        return Ok(report);
+    }
+    let backup_root = options.backup_data_dir.as_deref().map_or_else(
+        || optiscaler_backup_root(Some(id)),
+        |data_dir| optiscaler_backup_root_in(data_dir, Some(id)),
+    );
+    let existing = inspect(
+        &backup_root,
+        &report.install_dir,
+        &report.executable_dir,
+        &stored,
+    )?;
     let owned = owned_files(&stored, &report, &existing)?;
     let mut restored_managed = Vec::new();
     match options.action {
@@ -859,6 +882,17 @@ async fn configure(
     }
     report.wine_dll_overrides = wine_override(&config);
     report.config = config;
+    let _guard = match graphics::guard_workflow(
+        &report.install_dir,
+        !options.dry_run,
+        &report.write_files,
+    ) {
+        Ok(guard) => guard,
+        Err(error) => {
+            report.blockers.push(error.to_string());
+            None
+        }
+    };
     if options.dry_run {
         return Ok(report);
     }
@@ -874,7 +908,7 @@ async fn configure(
     }
     let applied = match options.action {
         OptiScalerConfigureAction::Apply => {
-            apply_payload(&report.install_dir, Some(&context), &report.config, false)?.files
+            apply_payload(&report.install_dir, Some(&context), &report.config, None)?.files
         }
         OptiScalerConfigureAction::Remove => Vec::new(),
         OptiScalerConfigureAction::Restore => {
@@ -1094,7 +1128,7 @@ async fn persist(
     Ok(())
 }
 
-async fn prepare_source(config: &mut ToolConfig) -> Result<()> {
+pub(in crate::tools) async fn prepare_source(config: &mut ToolConfig) -> Result<()> {
     let mut source = resolve_source_dir(config);
     if source.as_ref().is_none_or(|dir| {
         !dir.join("OptiScaler.dll").is_file() || !dir.join("OptiScaler.ini").is_file()

@@ -276,6 +276,7 @@ fn test_tool_ui_entry(tool_id: &str) -> ToolUiEntry {
 
 fn test_tool_load_snapshot(entries: Vec<ToolUiEntry>) -> ToolLoadSnapshot {
     ToolLoadSnapshot {
+        graphics: None,
         entries,
         active_tool_id: Some("reshade".to_string()),
         game_label: Some("Skyrim SE".to_string()),

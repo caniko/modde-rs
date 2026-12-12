@@ -6,9 +6,13 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use smallvec::{SmallVec, smallvec};
-use tracing::info;
+
+mod releases;
+pub(super) use releases::proxy_digest;
+
+pub(super) const SIDELOAD: &str = "ReShade64.dll";
 
 use super::{
     AppliedFiles, GameTool, ToolApplyPreview, ToolAvailability, ToolCategory, ToolConfig,
@@ -44,11 +48,36 @@ impl GameTool for ReShade {
                 "Directory containing ReShade DLLs, ReShade.ini, and shader folders.",
             )
             .section("Source"),
+            super::ToolSettingSpec::path(
+                "settings_source_dir",
+                "Settings and shaders directory",
+                "Optional separate source for ReShade.ini, reshade-presets and reshade-shaders.",
+            )
+            .section("Source"),
+            super::ToolSettingSpec::select(
+                "architecture",
+                "Game bitness",
+                "Select the game executable's architecture, not the operating system's.",
+                &["64", "32"],
+            )
+            .section("Deployment"),
+            super::ToolSettingSpec::path(
+                "renodx_addon",
+                "RenoDX add-on",
+                "Single-player only. Requires a matching ReShade build with full add-on support.",
+            )
+            .section("HDR"),
+            super::ToolSettingSpec::bool(
+                "addon_support",
+                "Local build has full add-on support",
+                "Confirm full add-on support for a user-supplied DLL. Managed builds use release metadata.",
+            )
+            .section("HDR"),
             super::ToolSettingSpec::select(
                 "dll_name",
                 "Proxy DLL",
-                "DLL name copied into the executable directory.",
-                &["dxgi.dll", "d3d11.dll", "dinput8.dll"],
+                "Use ReShade64.dll only with OptiScaler's dxgi.dll loader.",
+                &["dxgi.dll", "d3d11.dll", "dinput8.dll", SIDELOAD],
             )
             .section("Deployment"),
             super::ToolSettingSpec::read_only(
@@ -61,20 +90,62 @@ impl GameTool for ReShade {
     }
 
     fn detect_available(&self) -> ToolAvailability {
-        // ReShade DLLs must be provided by the user (they're Windows binaries).
-        // Check if a source path is configured.
-        ToolAvailability::Available {
-            version: Some("user-provided".into()),
-        }
+        ToolAvailability::Available { version: None }
     }
 
-    fn env_vars(&self, _config: &ToolConfig) -> SmallVec<[(String, String); 4]> {
+    fn supports_releases(&self) -> bool {
+        true
+    }
+
+    fn list_releases(&self) -> super::ToolReleaseListFuture<'_> {
+        Box::pin(async { Ok(releases::list()) })
+    }
+
+    fn installable_release_assets(&self, release: &super::ToolReleaseSummary) -> Vec<String> {
+        release
+            .assets
+            .iter()
+            .map(|asset| asset.name.clone())
+            .collect()
+    }
+
+    fn install_release<'a>(
+        &'a self,
+        _game_id: &'a str,
+        config: ToolConfig,
+        tag: &'a str,
+        asset: &'a str,
+    ) -> super::ToolReleaseInstallFuture<'a> {
+        Box::pin(releases::install(config, tag, asset, None))
+    }
+
+    fn install_release_from_path<'a>(
+        &'a self,
+        _game_id: &'a str,
+        config: ToolConfig,
+        tag: &'a str,
+        asset: &'a str,
+        path: PathBuf,
+    ) -> super::ToolReleaseInstallFuture<'a> {
+        Box::pin(releases::install(config, tag, asset, Some(path)))
+    }
+
+    fn env_vars(&self, config: &ToolConfig) -> SmallVec<[(String, String); 4]> {
+        if let Some(path) = config.get_str("_auto_renodx")
+            && config.get_str("renodx_addon") == Some(path)
+            && super::graphics::HdrOutput::detect() == super::graphics::HdrOutput::Active
+        {
+            return smallvec![("PROTON_ENABLE_HDR".into(), "1".into())];
+        }
         SmallVec::new()
     }
 
     fn wine_dll_overrides(&self, config: &ToolConfig) -> SmallVec<[String; 4]> {
         let dll_name = config.get_str("dll_name").unwrap_or("dxgi");
-        smallvec![dll_name.to_string()]
+        if dll_name == SIDELOAD {
+            return SmallVec::new();
+        }
+        smallvec![dll_name.trim_end_matches(".dll").to_owned()]
     }
 
     fn apply(&self, game_dir: &Path, config: &ToolConfig) -> Result<AppliedFiles> {
@@ -87,59 +158,7 @@ impl GameTool for ReShade {
         context: Option<&ToolGameContext>,
         config: &ToolConfig,
     ) -> Result<AppliedFiles> {
-        let source_dir = config
-            .get_str("source_dir")
-            .map(PathBuf::from)
-            .context("reshade: 'source_dir' setting is required (path to ReShade DLLs)")?;
-
-        let dll_name = config.get_str("dll_name").unwrap_or("dxgi.dll");
-        let target_dir = context
-            .and_then(|context| context.executable_dir.clone())
-            .unwrap_or_else(|| {
-                let exe_subdir = config.get_str("exe_subdir").unwrap_or("");
-                if exe_subdir.is_empty() {
-                    game_dir.to_path_buf()
-                } else {
-                    game_dir.join(exe_subdir)
-                }
-            });
-
-        std::fs::create_dir_all(&target_dir)
-            .with_context(|| format!("failed to create {}", target_dir.display()))?;
-
-        let mut applied = AppliedFiles::default();
-
-        // Copy the main DLL
-        let src_dll = source_dir.join(dll_name);
-        if src_dll.exists() {
-            let dest = target_dir.join(dll_name);
-            std::fs::copy(&src_dll, &dest)
-                .with_context(|| format!("failed to copy ReShade DLL to {}", dest.display()))?;
-            let rel = dest.strip_prefix(game_dir).unwrap_or(&dest).to_path_buf();
-            applied.files.push(rel);
-            info!(dll = %dll_name, "applied ReShade DLL");
-        }
-
-        // Copy ReShade.ini if present
-        let ini = source_dir.join("ReShade.ini");
-        if ini.exists() {
-            let dest = target_dir.join("ReShade.ini");
-            std::fs::copy(&ini, &dest)
-                .with_context(|| format!("failed to copy ReShade.ini to {}", dest.display()))?;
-            let rel = dest.strip_prefix(game_dir).unwrap_or(&dest).to_path_buf();
-            applied.files.push(rel);
-        }
-
-        // Copy shader directories if present
-        for subdir in &["reshade-shaders", "reshade-presets"] {
-            let src = source_dir.join(subdir);
-            if src.is_dir() {
-                let dest = target_dir.join(subdir);
-                copy_dir_recursive(&src, &dest, game_dir, &mut applied)?;
-            }
-        }
-
-        Ok(applied)
+        super::graphics::apply(self.tool_id(), game_dir, context, config)
     }
 
     fn preview_apply_for(
@@ -148,60 +167,54 @@ impl GameTool for ReShade {
         context: Option<&ToolGameContext>,
         config: &ToolConfig,
     ) -> Result<ToolApplyPreview> {
-        let Some(source_dir) = config
-            .get_str("source_dir")
-            .filter(|value| !value.trim().is_empty())
-            .map(PathBuf::from)
-        else {
-            return Ok(missing_preview(
-                "reshade: source directory is not configured",
-            ));
-        };
-        if !source_dir.is_dir() {
-            return Ok(missing_preview(format!(
-                "reshade: source directory does not exist: {}",
-                source_dir.display()
-            )));
-        }
-
-        let dll_name = config.get_str("dll_name").unwrap_or("dxgi.dll");
-        let target_dir = reshade_target_dir(game_dir, context, config);
         let mut preview = ToolApplyPreview::default();
-
-        let src_dll = source_dir.join(dll_name);
-        if src_dll.is_file() {
-            preview_source_file(game_dir, &src_dll, &target_dir.join(dll_name), &mut preview)?;
-        } else {
-            preview.missing_inputs.push(format!(
-                "reshade: source DLL not found: {}",
-                src_dll.display()
-            ));
-        }
-
-        let ini = source_dir.join("ReShade.ini");
-        if ini.is_file() {
-            preview_source_file(
-                game_dir,
-                &ini,
-                &target_dir.join("ReShade.ini"),
-                &mut preview,
-            )?;
-        }
-
-        for subdir in &["reshade-shaders", "reshade-presets"] {
-            let src = source_dir.join(subdir);
-            if src.is_dir() {
-                preview_dir_recursive(game_dir, &src, &target_dir.join(subdir), &mut preview)?;
+        let inputs = match inputs(game_dir, context, config) {
+            Ok(inputs) => inputs,
+            Err(error) => {
+                preview.missing_inputs.push(error.to_string());
+                return Ok(preview);
+            }
+        };
+        for (src, rel) in inputs {
+            let dest = super::graphics::destination(game_dir, &rel)?;
+            if let Some(expected) = proxy_digest(config, &rel)? {
+                if super::graphics::hash(&src)? != expected {
+                    preview
+                        .missing_inputs
+                        .push("ReShade proxy SHA-256 mismatch".into());
+                    return Ok(preview);
+                }
+                let changed = !dest.try_exists()? || super::graphics::hash(&dest)? != expected;
+                preview.record_file(rel, changed);
+            } else {
+                preview.record_file(rel, !super::graphics::same_file_contents(&src, &dest)?);
             }
         }
-
+        super::graphics::check_preview(self.tool_id(), game_dir, &mut preview)?;
+        if config.get_str("dll_name") == Some(SIDELOAD) {
+            let target = reshade_target_dir(game_dir, context, config)?;
+            let ini = target.strip_prefix(game_dir)?.join("OptiScaler.ini");
+            match super::graphics::loader_ini(game_dir, &ini) {
+                Ok(changed) => preview.record_file(ini, changed),
+                Err(error) => preview.missing_inputs.push(error.to_string()),
+            }
+        }
         Ok(preview)
     }
 
     fn default_config(&self) -> ToolConfig {
         let mut config = ToolConfig::new("reshade");
         config.set("dll_name", serde_json::json!("dxgi.dll"));
+        config.set("architecture", serde_json::json!("64"));
         config
+    }
+}
+
+pub(super) fn supports_renodx(config: &ToolConfig) -> bool {
+    if releases::managed(config) {
+        releases::supports_renodx(config)
+    } else {
+        config.get_bool("addon_support")
     }
 }
 
@@ -209,8 +222,13 @@ fn reshade_target_dir(
     game_dir: &Path,
     context: Option<&ToolGameContext>,
     config: &ToolConfig,
-) -> PathBuf {
-    context
+) -> Result<PathBuf> {
+    if let Some(context) = context
+        && (config.get_str("dll_name") == Some(SIDELOAD) || config.get_str("_auto_proxy").is_some())
+    {
+        return super::optiscaler::game_executable_dir(&context.game_id, game_dir);
+    }
+    Ok(context
         .and_then(|context| context.executable_dir.clone())
         .unwrap_or_else(|| {
             let exe_subdir = config.get_str("exe_subdir").unwrap_or("");
@@ -219,89 +237,131 @@ fn reshade_target_dir(
             } else {
                 game_dir.join(exe_subdir)
             }
-        })
+        }))
 }
 
-fn missing_preview(message: impl Into<String>) -> ToolApplyPreview {
-    ToolApplyPreview {
-        missing_inputs: vec![message.into()],
-        ..ToolApplyPreview::default()
+fn inputs(
+    game_dir: &Path,
+    context: Option<&ToolGameContext>,
+    config: &ToolConfig,
+) -> Result<Vec<(PathBuf, PathBuf)>> {
+    let source = Path::new(
+        config
+            .get_str("source_dir")
+            .filter(|s| !s.is_empty())
+            .context(
+                "reshade: source directory is not configured; 'source_dir' setting is required",
+            )?,
+    );
+    ensure!(
+        source.is_dir(),
+        "reshade: source directory does not exist: {}",
+        source.display()
+    );
+    let target = reshade_target_dir(game_dir, context, config)?;
+    let relative = target
+        .strip_prefix(game_dir)
+        .context("ReShade executable outside installation")?;
+    let dll = config.get_str("dll_name").unwrap_or("dxgi.dll");
+    ensure!(
+        matches!(dll, "dxgi.dll" | "d3d11.dll" | "dinput8.dll" | SIDELOAD),
+        "unsupported ReShade proxy {dll}"
+    );
+    let arch = config.get_str("architecture").unwrap_or("64");
+    ensure!(matches!(arch, "32" | "64"), "invalid ReShade architecture");
+    ensure!(
+        dll != SIDELOAD || arch == "64",
+        "OptiScaler requires 64-bit ReShade"
+    );
+    let named = source.join(dll);
+    let proxy = if named.is_file() && !releases::managed(config) {
+        named
+    } else if dll == SIDELOAD && !releases::managed(config) {
+        source.join("dxgi.dll")
+    } else {
+        source.join(format!("ReShade{arch}.dll"))
+    };
+    ensure!(
+        proxy.is_file(),
+        "reshade: source DLL not found: {}",
+        proxy.display()
+    );
+    let automatic = dll == SIDELOAD || config.get_str("_auto_proxy") == Some(dll);
+    if automatic {
+        ensure!(
+            source.canonicalize()? != target.canonicalize()?,
+            "use a separate ReShade source directory"
+        );
     }
+    let mut files = Vec::new();
+    if let Some(addon) = config.get_str("renodx_addon").filter(|s| !s.is_empty()) {
+        super::renodx::check_support(config)?;
+        super::renodx::check_machine(&proxy, arch)?;
+        let path = Path::new(addon);
+        super::renodx::validate(path, arch)?;
+        files.push((
+            path.to_owned(),
+            relative.join(path.file_name().context("missing RenoDX filename")?),
+        ));
+    } else if automatic {
+        super::renodx::check_machine(&proxy, arch)?;
+    }
+    files.push((proxy, relative.join(dll)));
+    let source = config
+        .get_str("settings_source_dir")
+        .filter(|s| !s.is_empty())
+        .map_or(source, Path::new);
+    ensure!(
+        source.is_dir(),
+        "ReShade settings directory not found: {}",
+        source.display()
+    );
+    let ini = source.join("ReShade.ini");
+    if ini.is_file() {
+        files.push((ini, relative.join("ReShade.ini")));
+    }
+    for subdir in ["reshade-shaders", "reshade-presets"] {
+        let dir = source.join(subdir);
+        if dir.is_dir() {
+            collect(&dir, &relative.join(subdir), &mut files)?;
+        }
+    }
+    Ok(files)
 }
 
-fn preview_source_file(
-    game_dir: &Path,
-    src: &Path,
-    dest: &Path,
-    preview: &mut ToolApplyPreview,
-) -> Result<()> {
-    let expected =
-        std::fs::read(src).with_context(|| format!("failed to read {}", src.display()))?;
-    preview_bytes(game_dir, dest, &expected, preview);
-    Ok(())
-}
-
-fn preview_bytes(game_dir: &Path, dest: &Path, expected: &[u8], preview: &mut ToolApplyPreview) {
-    let changed = std::fs::read(dest).map_or(true, |current| current != expected);
-    let rel = dest.strip_prefix(game_dir).unwrap_or(dest).to_path_buf();
-    preview.record_file(rel, changed);
-}
-
-fn preview_dir_recursive(
-    game_dir: &Path,
-    src: &Path,
-    dest: &Path,
-    preview: &mut ToolApplyPreview,
-) -> Result<()> {
-    for entry in std::fs::read_dir(src)
-        .with_context(|| format!("failed to read directory: {}", src.display()))?
-        .flatten()
-    {
-        let ty = entry.file_type()?;
-        let src_path = entry.path();
-        let dest_path = dest.join(entry.file_name());
-
-        if ty.is_dir() {
-            preview_dir_recursive(game_dir, &src_path, &dest_path, preview)?;
+fn collect(dir: &Path, target: &Path, files: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let dest = target.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            collect(&entry.path(), &dest, files)?;
         } else {
-            preview_source_file(game_dir, &src_path, &dest_path, preview)?;
+            ensure!(
+                kind.is_file(),
+                "unsupported shader entry {}",
+                entry.path().display()
+            );
+            files.push((entry.path(), dest));
         }
     }
     Ok(())
 }
 
-/// Recursively copy a directory, recording all files in [`AppliedFiles`].
-fn copy_dir_recursive(
-    src: &Path,
-    dest: &Path,
+pub(super) fn stage(
     game_dir: &Path,
-    applied: &mut AppliedFiles,
-) -> Result<()> {
-    std::fs::create_dir_all(dest)
-        .with_context(|| format!("failed to create {}", dest.display()))?;
-
-    for entry in std::fs::read_dir(src)
-        .with_context(|| format!("failed to read directory: {}", src.display()))?
-        .flatten()
-    {
-        let ty = entry.file_type()?;
-        let src_path = entry.path();
-        let dest_path = dest.join(entry.file_name());
-
-        if ty.is_dir() {
-            copy_dir_recursive(&src_path, &dest_path, game_dir, applied)?;
-        } else {
-            std::fs::copy(&src_path, &dest_path)
-                .with_context(|| format!("failed to copy {}", dest_path.display()))?;
-            let rel = dest_path
-                .strip_prefix(game_dir)
-                .unwrap_or(&dest_path)
-                .to_path_buf();
-            applied.files.push(rel);
-        }
+    context: Option<&ToolGameContext>,
+    config: &ToolConfig,
+    stage: &Path,
+) -> Result<AppliedFiles> {
+    let mut applied = AppliedFiles::default();
+    for (source, rel) in inputs(game_dir, context, config)? {
+        let dest = super::graphics::destination(stage, &rel)?;
+        std::fs::create_dir_all(dest.parent().context("missing ReShade target directory")?)?;
+        std::fs::copy(source, dest)?;
+        applied.files.push(rel);
     }
-
-    Ok(())
+    Ok(applied)
 }
 
 #[cfg(test)]

@@ -194,6 +194,29 @@ fn ini_overrides_to_json(overrides: &[OptiScalerIniOverride]) -> serde_json::Val
     serde_json::Value::Object(root)
 }
 
+/// A user-selected source supersedes graphics maintenance, even when the user
+/// explicitly pins the same release. Keep ownership for drift checks and rollback.
+pub fn record_manual_setting(config: &mut ToolConfig, key: &str) {
+    if !matches!(
+        key,
+        "source_mode" | "local_source_dir" | "goverlay_channel" | "release_tag" | "release_asset"
+    ) {
+        return;
+    }
+    if let Some(settings) = config.settings.as_object_mut() {
+        settings.remove("_auto_release");
+    }
+    if matches!(key, "source_mode" | "local_source_dir")
+        && matches!(
+            config.get_str("source_mode"),
+            Some("local_dir" | OPTISCALER_SOURCE_GOVERLAY_FGMOD)
+        )
+    {
+        config.set("release_tag", serde_json::json!(""));
+        config.set("release_asset", serde_json::json!(""));
+    }
+}
+
 pub(super) fn apply_optiscaler_release_selection(
     config: &mut ToolConfig,
     normalized_tag: &str,
@@ -210,4 +233,5 @@ pub(super) fn apply_optiscaler_release_selection(
     }
     config.set("release_tag", serde_json::json!(normalized_tag));
     config.set("release_asset", serde_json::json!(asset));
+    record_manual_setting(config, "release_tag");
 }

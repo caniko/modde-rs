@@ -1018,6 +1018,7 @@ fn tools_actions_disable_while_loading() {
 #[test]
 fn tools_view_shows_registered_tool_tabs_including_proton() {
     let state = ToolState {
+        graphics: None,
         active_tool_id: Some("mangohud".to_string()),
         game_label: Some("Skyrim SE".to_string()),
         game_dir_configured: true,
@@ -1631,6 +1632,7 @@ fn tools_setting_input_emits_update_message() {
 
 fn sample_tools_state(active_tool_id: &str) -> ToolState {
     ToolState {
+        graphics: None,
         active_tool_id: Some(active_tool_id.to_string()),
         game_label: Some("Skyrim SE".to_string()),
         game_dir_configured: true,

@@ -6,12 +6,14 @@
 
 #[cfg(all(target_os = "linux", feature = "linux-integrations"))]
 pub mod gamemode;
+pub mod graphics;
 #[cfg(all(target_os = "linux", feature = "linux-integrations"))]
 pub mod mangohud;
 pub mod optiscaler;
 #[cfg(all(target_os = "linux", feature = "linux-integrations"))]
 pub mod proton;
 pub mod release;
+pub mod renodx;
 pub mod reshade;
 #[cfg(all(target_os = "linux", feature = "linux-integrations"))]
 pub mod vkbasalt;
@@ -132,6 +134,9 @@ pub trait GameTool: Send + Sync {
 
     /// Revert files previously applied by [`Self::apply`].
     fn revert(&self, game_dir: &Path, applied: &AppliedFiles) -> Result<()> {
+        if matches!(self.tool_id(), "reshade" | "optiscaler") {
+            return graphics::revert(self.tool_id(), game_dir, applied);
+        }
         for rel in &applied.files {
             let path = game_dir.join(rel);
             if path.exists() {

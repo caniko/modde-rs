@@ -33,7 +33,7 @@ pub(super) fn generate_wrapper_unix(
         script.push_str("# Restore mod DLLs that fgmod deletes\n");
         for (src, dest) in restore_commands {
             script.push_str(&format!(
-                "cp -f \"{src}\" \"{dest}\" 2>/dev/null && echo \"modde: restored $(basename \"{dest}\")\"\n"
+                "[ ! -e \"{dest}\" ] && cp -n \"{src}\" \"{dest}\" 2>/dev/null && echo \"modde: restored $(basename \"{dest}\")\"\n"
             ));
         }
         script.push('\n');
@@ -70,7 +70,7 @@ pub(super) fn generate_wrapper_windows(
         script.push_str("REM Restore mod DLLs that fgmod deletes\r\n");
         for (src, dest) in restore_commands {
             script.push_str(&format!(
-                "copy /Y \"{src}\" \"{dest}\" >nul 2>nul && echo modde: restored {dest}\r\n"
+                "if not exist \"{dest}\" copy /Y \"{src}\" \"{dest}\" >nul 2>nul && echo modde: restored {dest}\r\n"
             ));
         }
         script.push_str("\r\n");

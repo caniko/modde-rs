@@ -123,8 +123,33 @@ fn tools_semantic_ids_drive_optiscaler_settings_and_apply() {
     );
 }
 
+#[test]
+fn graphics_rollback_targets_only_the_selected_component_and_respects_busy_state() {
+    let mut state = optiscaler_tools_state();
+    state.active_tool_id = Some("graphics".into());
+    state.graphics = Some(modde_games::tools::graphics::maintenance::Dashboard {
+        rollback: ["reshade".into()].into(),
+        ..Default::default()
+    });
+    let mut ui = simulator(modde_ui::views::tools::view(&state));
+    ui.click(by_test_id("tools.graphics.rollback.reshade"))
+        .unwrap();
+    assert!(
+        matches!(ui.into_messages().collect::<Vec<_>>().as_slice(), [Message::RevertTool(id)] if id == "reshade")
+    );
+
+    state.active_operations.insert("optiscaler".into());
+    let mut ui = simulator(modde_ui::views::tools::view(&state));
+    let _ = ui.click(by_test_id("tools.graphics.rollback.reshade"));
+    assert!(
+        !ui.into_messages()
+            .any(|m| matches!(m, Message::RevertTool(_)))
+    );
+}
+
 fn optiscaler_tools_state() -> ToolState {
     ToolState {
+        graphics: None,
         active_tool_id: Some("optiscaler".to_string()),
         game_label: Some("Skyrim SE".to_string()),
         game_dir_configured: true,

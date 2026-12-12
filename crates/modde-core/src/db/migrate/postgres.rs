@@ -129,6 +129,11 @@ CREATE TABLE IF NOT EXISTS tool_applied_files (
     UNIQUE(game_id, tool_id, rel_path)
 );
 
+CREATE TABLE IF NOT EXISTS graphics_commits (
+    installation TEXT PRIMARY KEY,
+    receipt TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS installed_mod_files (
     id                  BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     profile_id          BIGINT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,

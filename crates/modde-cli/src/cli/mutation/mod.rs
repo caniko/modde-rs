@@ -80,6 +80,9 @@ pub(super) fn command_mutates_state(cmd: &Commands) -> bool {
         Commands::Tool { action } => !matches!(
             action,
             ToolAction::List { .. }
+                | ToolAction::Graphics { apply: false, .. }
+                | ToolAction::Preset { dry_run: true, .. }
+                | ToolAction::Renodx { asset: None, .. }
                 | ToolAction::Status { .. }
                 | ToolAction::Show { .. }
                 | ToolAction::Diagnose { .. }

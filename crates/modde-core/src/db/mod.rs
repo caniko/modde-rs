@@ -96,6 +96,15 @@ pub struct ToolConfigRow {
     pub settings_json: String,
 }
 
+/// One participant in an atomic settings and file-index change.
+pub struct ToolChange {
+    pub tool_id: String,
+    /// `None` restores a previously absent configuration.
+    pub config: Option<(bool, String)>,
+    /// `None` leaves the index alone; an empty list clears it.
+    pub files: Option<Vec<String>>,
+}
+
 /// One versioned tool settings node in the per-tool DAG.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolSettingHistoryNode {
