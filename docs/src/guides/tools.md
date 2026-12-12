@@ -199,9 +199,13 @@ Use `--all --apply` to apply compatible plans across the library. Modde skips am
 
 When you launch through modde, it checks automatically managed files and restores missing copies from verified backups. It leaves edited files alone. It checks releases daily and when the display or game executable changes. If ReShade uses OptiScaler's loader, roll back ReShade before changing OptiScaler.
 
+If graphics verification fails, modde stops launches that use a named or active mod profile. Check **Tools → Graphics** for the affected files before retrying. A download failure alone doesn't block a profile launch if the installed files still pass verification.
+
 Automatic OptiScaler installs use SHA-256 hashes bundled with modde for the release archive, DLLs and optional OptiPatcher. A changed download or unrecognized binary stops deployment. Update modde for new trusted releases. Manual release and local folder selections stay under your control.
 
 Open **Tools → Graphics** to see detected output, GPU, executable bitness, installed versions and compatibility warnings. **Roll back** removes the selected component and stops its automatic updates. Rolling back ReShade also removes its managed RenoDX add-on.
+
+For OptiScaler installations managed here, MCP removal also restores the original files. Preview the changes with `tools_and_exec` (`tool_remove`) or `optiscaler_configure` (`remove`) before setting `dry_run` to `false`.
 
 ## ReShade
 
@@ -335,6 +339,8 @@ Where OptiScaler files come from is chosen with `source_mode`:
 | `local_dir` | Local OptiScaler directory | A folder you point at with `local_source_dir`, containing `OptiScaler.dll` |
 
 Choosing a source or pinning a release in the CLI or **Tools** stops automatic OptiScaler updates for that installation. Changing hardware tuning alone keeps automatic updates enabled.
+
+Set `hardware_tuning` to `manual` to keep your FSR4 variant and FP8 emulation settings across automatic release updates.
 
 When `source_mode = goverlay_builds`, a `goverlay_channel` setting selects `edge` (bleeding-edge), `stable`, `master`, or `any`. Bleeding-edge FSR 4.0.2-capable builds are typically distributed through the GOverlay builds feed rather than official OptiScaler releases.
 
