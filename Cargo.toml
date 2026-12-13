@@ -6,6 +6,7 @@ members = [
   "crates/modde-games",
   "crates/modde-ui",
   "crates/modde-cli",
+  "crates/modde-mcp",
   "crates/modde-oracle-api",
   "crates/modde-oracle",
   "crates/modde-xtask",
@@ -129,6 +130,7 @@ proptest = "1.11.0"
 
 # OS / system
 libc = "0.2.189"
+drm = "0.15.0"
 dirs = "7.0.0"
 which = "8.0.6"
 winreg = "0.56.0"
@@ -181,6 +183,7 @@ modde-sources = { version = "0.8.0", path = "crates/modde-sources", default-feat
 modde-games = { version = "0.8.0", path = "crates/modde-games", default-features = false }
 modde-ui = { version = "0.8.0", path = "crates/modde-ui", default-features = false }
 modde-oracle-api = { version = "0.8.0", path = "crates/modde-oracle-api" }
+modde-mcp = { version = "0.8.0", path = "crates/modde-mcp", default-features = false }
 nix-manager-core = { git = "https://github.com/caniko/nix-manager-core.git", branch = "trunk" }
 
 [workspace.lints.clippy]

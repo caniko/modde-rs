@@ -490,7 +490,7 @@ fn compress_file(src: &Path, dest: &Path, level: i32, workers: u32) -> Result<()
     Ok(())
 }
 
-fn decode_file_to(src: &Path, dest: &Path) -> Result<()> {
+pub(super) fn decode_file_to(src: &Path, dest: &Path) -> Result<()> {
     let input = File::open(src).with_context(|| format!("failed to open {}", src.display()))?;
     let mut decoder = zstd::stream::read::Decoder::new(input)
         .with_context(|| format!("failed to decode {}", src.display()))?;

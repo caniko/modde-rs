@@ -37,6 +37,24 @@ pub async fn for_game(
     game_id: &str,
     db: &ModdeDb,
 ) -> Result<InstallationContext> {
+    for_game_inner(settings, game_id, db, true).await
+}
+
+/// Resolve the same save scope as a write without persisting a legacy binding.
+pub async fn preview_for_game(
+    settings: &AppSettings,
+    game_id: &str,
+    db: &ModdeDb,
+) -> Result<InstallationContext> {
+    for_game_inner(settings, game_id, db, false).await
+}
+
+async fn for_game_inner(
+    settings: &AppSettings,
+    game_id: &str,
+    db: &ModdeDb,
+    persist_legacy: bool,
+) -> Result<InstallationContext> {
     let games = catalogue(settings)?.games;
     let configured = settings
         .game_paths
@@ -58,7 +76,15 @@ pub async fn for_game(
         None
     };
     let game = game.context("select an installation in Library → Manage Mods (or configure its game path) before accessing installation state")?;
-    for_installation(game, &games, db).await
+    resolve_context(
+        game,
+        &games,
+        db,
+        LibraryPreferences::load()?,
+        RuntimePrefix::Infer,
+        persist_legacy,
+    )
+    .await
 }
 
 pub fn effective_settings(
@@ -233,6 +259,7 @@ pub async fn for_installation(
         db,
         LibraryPreferences::load()?,
         RuntimePrefix::Infer,
+        true,
     )
     .await
 }
@@ -247,7 +274,7 @@ pub async fn with_launch_settings(
 ) -> Result<InstallationContext> {
     let mut preferences = LibraryPreferences::load()?;
     preferences.launches.insert(game.id.clone(), settings);
-    resolve_context(game, games, db, preferences, RuntimePrefix::Infer).await
+    resolve_context(game, games, db, preferences, RuntimePrefix::Infer, true).await
 }
 
 /// The actual store command is authoritative about native versus Wine execution.
@@ -267,6 +294,7 @@ pub async fn with_store_settings(
         db,
         preferences,
         RuntimePrefix::Boundary(prefix),
+        true,
     )
     .await
 }
@@ -283,6 +311,7 @@ async fn resolve_context(
     db: &ModdeDb,
     mut preferences: LibraryPreferences,
     runtime_prefix: RuntimePrefix,
+    persist_legacy: bool,
 ) -> Result<InstallationContext> {
     let boundary_prefix = match &runtime_prefix {
         RuntimePrefix::Infer => None,
@@ -311,16 +340,24 @@ async fn resolve_context(
             && settings.prefix.is_none()
             && same_path(settings.save_directory.as_deref(), legacy_save.as_deref())
         {
-            LibraryPreferences::update(|saved| {
-                saved
+            let binding = || LegacySaveBinding {
+                installation: game.id.clone(),
+                save_directory: settings.save_directory.clone(),
+            };
+            if persist_legacy {
+                LibraryPreferences::update(|saved| {
+                    saved
+                        .legacy_save_bindings
+                        .entry(game_id.clone())
+                        .or_insert_with(binding);
+                })?;
+                preferences = LibraryPreferences::load()?;
+            } else {
+                preferences
                     .legacy_save_bindings
                     .entry(game_id.clone())
-                    .or_insert_with(|| LegacySaveBinding {
-                        installation: game.id.clone(),
-                        save_directory: settings.save_directory.clone(),
-                    });
-            })?;
-            preferences = LibraryPreferences::load()?;
+                    .or_insert_with(binding);
+            }
         }
     }
     let scope = save_scope(game, &settings, &preferences);

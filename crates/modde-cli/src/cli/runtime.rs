@@ -49,6 +49,14 @@ pub(crate) fn run() -> Result<()> {
     if let Some(dir) = cli.data_dir.clone() {
         modde_core::paths::set_data_dir(std::path::absolute(dir)?);
     }
+    if matches!(cli.command, super::args::Commands::Mcp) {
+        tracing_subscriber::fmt()
+            .with_env_filter(EnvFilter::from_default_env())
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .init();
+        return run_command(cli);
+    }
     if let super::args::Commands::Library {
         action: super::args::LibraryAction::Supervise { request },
     } = &cli.command

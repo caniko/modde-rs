@@ -159,3 +159,48 @@ mod patcher;
 #[cfg(feature = "postgres")]
 mod postgres;
 mod profile;
+
+#[tokio::test]
+async fn replacing_tool_state_rolls_back_settings_and_files_if_an_insert_fails() {
+    let db = test_db().await;
+    let game = GameId::from("fixture-game");
+    let tool = "optiscaler";
+    let old = r#"{"managed_manifest":[{"path":"old.dll"}]}"#;
+    let new = r#"{"managed_manifest":[{"path":"new.dll"}]}"#;
+    db.replace_tool_state(&game, tool, true, old, "initial", &["old.dll".into()])
+        .await
+        .unwrap();
+    db.test_exec(
+        "CREATE TRIGGER reject_test_file BEFORE INSERT ON tool_applied_files
+         WHEN NEW.rel_path = 'bad.dll' BEGIN SELECT RAISE(ABORT, 'test rejection'); END",
+        &[],
+    )
+    .await
+    .unwrap();
+    assert!(
+        db.replace_tool_state(
+            &game,
+            tool,
+            false,
+            new,
+            "replace",
+            &["new.dll".into(), "bad.dll".into()]
+        )
+        .await
+        .is_err()
+    );
+    let config = db.load_tool_config(&game, tool).await.unwrap().unwrap();
+    assert!(config.enabled);
+    assert_eq!(config.settings_json, old);
+    assert_eq!(
+        db.load_applied_files(&game, tool).await.unwrap(),
+        ["old.dll"]
+    );
+    assert_eq!(
+        db.list_tool_setting_history(&game, tool, 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}

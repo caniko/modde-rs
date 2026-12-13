@@ -332,8 +332,24 @@ fn demo_tool_state() -> crate::app::ToolState {
 
     ToolState {
         entries: vec![entry, reshade],
-        active_tool_id: Some("optiscaler".to_string()),
+        active_tool_id: Some("graphics".to_string()),
         game_label: Some("Skyrim SE".to_string()),
+        graphics: Some(modde_games::tools::graphics::maintenance::Dashboard {
+            display: "SDR".into(),
+            gpu: "RDNA 4".into(),
+            architecture: Some("64".into()),
+            versions: [
+                ("optiscaler".into(), "official:v0.9.5".into()),
+                ("reshade".into(), "6.8.0".into()),
+            ]
+            .into(),
+            recommendations: vec![
+                "Check for a compatible upscaler before changing presets.".into(),
+            ],
+            warnings: vec!["Roll back ReShade before changing its OptiScaler loader.".into()],
+            launch_blocked: false,
+            rollback: ["reshade".into()].into(),
+        }),
         game_dir_configured: true,
         ..Default::default()
     }

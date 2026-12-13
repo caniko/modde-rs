@@ -1,15 +1,16 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use tracing::info;
 
 use super::SaveManager;
 use super::helpers::{
-    clear_active_save_dir, collect_tree_paths, copy_dir_contents_filtered, count_tree_entries,
-    is_live_metadata, sanitize_branch_name,
+    clear_active_save_dir, copy_dir_contents_filtered, count_tree_entries, is_live_metadata,
+    sanitize_branch_name, visit_tree_blobs,
 };
 use crate::error::{CoreError, Result};
 use crate::resolver::GameId;
-use crate::save::{FingerprintCheck, SaveFingerprint, SaveSnapshot};
+use crate::save::{FingerprintCheck, SaveFingerprint, SaveSnapshot, SaveSnapshotDiff};
 
 impl SaveManager<'_> {
     pub fn history(
@@ -181,15 +182,113 @@ impl SaveManager<'_> {
     /// List file paths in a specific snapshot's git tree.
     pub fn snapshot_file_list(game_id: &GameId, commit_id: &str) -> Result<Vec<String>> {
         let repo = Self::vault_repo(game_id)?;
-        let obj = repo.revparse_single(commit_id).map_err(|e| {
-            CoreError::SaveVaultError(format!("could not find commit '{commit_id}': {e}"))
-        })?;
-        let commit = obj
-            .peel_to_commit()
-            .map_err(|e| CoreError::SaveVaultError(format!("not a commit: {e}")))?;
-        let tree = commit
-            .tree()
-            .map_err(|e| CoreError::SaveVaultError(format!("commit tree: {e}")))?;
-        Ok(collect_tree_paths(&repo, &tree, ""))
+        let tree = snapshot_tree(&repo, commit_id)?;
+        let mut paths = Vec::new();
+        visit_tree_blobs(&repo, &tree, "", &mut |path, _| paths.push(path));
+        Ok(paths)
+    }
+
+    /// Compare file paths and blob identities between two revisions in one save vault.
+    pub fn snapshot_diff(scope: &GameId, before: &str, after: &str) -> Result<SaveSnapshotDiff> {
+        diff_snapshots(&Self::vault_repo(scope)?, before, after)
+    }
+}
+
+fn snapshot_tree<'repo>(
+    repo: &'repo git2::Repository,
+    revision: &str,
+) -> Result<git2::Tree<'repo>> {
+    let obj = repo.revparse_single(revision).map_err(|e| {
+        CoreError::SaveVaultError(format!("could not find commit '{revision}': {e}"))
+    })?;
+    let commit = obj
+        .peel_to_commit()
+        .map_err(|e| CoreError::SaveVaultError(format!("not a commit: {e}")))?;
+    commit
+        .tree()
+        .map_err(|e| CoreError::SaveVaultError(format!("commit tree: {e}")))
+}
+
+fn diff_snapshots(repo: &git2::Repository, before: &str, after: &str) -> Result<SaveSnapshotDiff> {
+    let before = snapshot_tree(repo, before)?;
+    let after = snapshot_tree(repo, after)?;
+    let mut diff = SaveSnapshotDiff::default();
+    if before.id() == after.id() {
+        return Ok(diff);
+    }
+
+    let mut old_blobs = BTreeMap::new();
+    visit_tree_blobs(repo, &before, "", &mut |path, id| {
+        old_blobs.insert(path, id);
+    });
+    visit_tree_blobs(
+        repo,
+        &after,
+        "",
+        &mut |path, id| match old_blobs.remove(&path) {
+            None => diff.added.push(path),
+            Some(old_id) if old_id != id => diff.modified.push(path),
+            Some(_) => {}
+        },
+    );
+    diff.added.sort_unstable();
+    diff.modified.sort_unstable();
+    diff.removed = old_blobs.into_keys().collect();
+    Ok(diff)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_diff_reports_sorted_added_removed_and_rewritten_slots() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut options = git2::RepositoryInitOptions::new();
+        options.external_template(false).initial_head("main");
+        let repo = git2::Repository::init_opts(temp.path(), &options).unwrap();
+        let signature =
+            git2::Signature::new("modde", "modde@localhost", &git2::Time::new(1, 0)).unwrap();
+        std::fs::create_dir(temp.path().join("slots")).unwrap();
+        let mut index = repo.index().unwrap();
+        let mut stage = |files: &[(&str, &[u8])]| {
+            index.clear().unwrap();
+            for &(path, contents) in files {
+                std::fs::write(temp.path().join(path), contents).unwrap();
+                index.add_path(Path::new(path)).unwrap();
+            }
+            repo.find_tree(index.write_tree().unwrap()).unwrap()
+        };
+        let before = stage(&[
+            ("z.sav", b"A"),
+            ("slots/changed.sav", b"B"),
+            ("slots/removed.sav", b"C"),
+            ("unchanged.sav", b"D"),
+        ]);
+        let first = repo
+            .commit(Some("HEAD"), &signature, &signature, "before", &before, &[])
+            .unwrap();
+        let after = stage(&[
+            ("z.sav", b"E"),
+            ("slots/changed.sav", b"F"),
+            ("slots/added.sav", b"C"),
+            ("unchanged.sav", b"D"),
+        ]);
+        repo.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "after",
+            &after,
+            &[&repo.find_commit(first).unwrap()],
+        )
+        .unwrap();
+
+        let diff = diff_snapshots(&repo, "HEAD^", "HEAD").unwrap();
+        assert_eq!(diff.added, ["slots/added.sav"]);
+        assert_eq!(diff.removed, ["slots/removed.sav"]);
+        assert_eq!(diff.modified, ["slots/changed.sav", "z.sav"]);
+        assert!(diff_snapshots(&repo, "missing-before", "HEAD").is_err());
+        assert!(diff_snapshots(&repo, "HEAD", "HEAD^{tree}").is_err());
     }
 }

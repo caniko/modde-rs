@@ -118,9 +118,20 @@ impl MissingArchiveSkipPlan {
 impl MissingArchiveImpact {
     #[must_use]
     pub fn analyze(manifest: &WabbajackManifest, store_dir: &Path) -> Self {
+        Self::analyze_with_availability(manifest, store_dir, |hash| {
+            archive_path(store_dir, hash).exists()
+        })
+    }
+
+    pub(super) fn analyze_with_availability(
+        manifest: &WabbajackManifest,
+        store_dir: &Path,
+        mut is_present: impl FnMut(&u64) -> bool,
+    ) -> Self {
         let missing_archives = manifest
             .archives
             .iter()
+            .filter(|archive| !is_present(&archive.hash))
             .filter_map(|archive| missing_requirement(archive, store_dir))
             .collect::<Vec<_>>();
         let missing_hashes = missing_archives
@@ -342,9 +353,6 @@ fn missing_requirement(
         _ => return None,
     };
     let store_path = archive_path(store_dir, &archive.hash);
-    if store_path.exists() {
-        return None;
-    }
     Some(MissingArchiveRequirement {
         name: archive.name.clone(),
         hash: archive.hash,

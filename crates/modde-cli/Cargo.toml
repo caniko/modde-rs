@@ -101,6 +101,7 @@ all-games = [
   "cyberpunk",
   "ue4",
   "bg3",
+  "modde-games/decima",
   "stardew",
   "bannerlord",
   "witcher3",
@@ -109,6 +110,7 @@ all-games = [
 bethesda = [
   "modde-games/bethesda",
   "modde-sources/bethesda",
+  "modde-mcp/bethesda",
   "modde-ui?/bethesda",
 ]
 gamebryo = [
@@ -186,6 +188,7 @@ path = "src/main.rs"
 modde-core = { workspace = true }
 modde-sources = { workspace = true }
 modde-games = { workspace = true }
+modde-mcp = { workspace = true }
 modde-ui = { workspace = true, optional = true }
 modde-oracle-api = { workspace = true, optional = true }
 clap = { workspace = true }

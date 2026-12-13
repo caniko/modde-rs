@@ -3,7 +3,19 @@
   "cyberpunk2077" = [
     "community-dxgi"
   ];
+  "death-stranding-dc" = [
+    "community-dxgi"
+  ];
+  "skyrim-se" = [
+    "community-dxgi"
+  ];
   "stellar-blade" = [
+    "community-dxgi"
+  ];
+  "subnautica2" = [
+    "community-dxgi"
+  ];
+  "witcher3" = [
     "community-dxgi"
   ];
 }

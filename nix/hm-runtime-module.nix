@@ -47,7 +47,10 @@ flake: {
     paths = [cfg.package];
     nativeBuildInputs = [pkgs.makeWrapper];
     postBuild = ''
-      for program in modde modde-ui; do
+      for program in modde modde-ui modde-mcp; do
+        if [ ! -e "$out/bin/$program" ]; then
+          continue
+        fi
         rm "$out/bin/$program"
         makeWrapper ${cfg.package}/bin/"$program" "$out/bin/$program" \
           --set MODDE_BIN "$out/bin/modde" \
@@ -67,6 +70,11 @@ in {
       type = lib.types.package;
       default = flake.packages.${pkgs.stdenv.hostPlatform.system}.modde;
       description = "The modde package to install.";
+    };
+    runtimePackage = lib.mkOption {
+      type = lib.types.package;
+      readOnly = true;
+      description = "The modde package wrapped with this Home Manager configuration's runtime defaults.";
     };
     nexus.apiKeyFile = lib.mkOption {
       type = lib.types.nullOr lib.types.path;
@@ -146,7 +154,8 @@ in {
           message = "programs.modde.gpu.renderNode must be a stable PCI render-node alias";
         }
       ];
-    home.packages = [runtimePackage] ++ lib.optional (cfg.manager.package != null) cfg.manager.package;
+    programs.modde.runtimePackage = runtimePackage;
+    home.packages = [cfg.runtimePackage] ++ lib.optional (cfg.manager.package != null) cfg.manager.package;
     home.sessionVariables = runtimeEnv;
   };
 }

@@ -98,7 +98,7 @@ pub(crate) async fn handle_at(
         let staging = paths::staging_dir().join(&profile.name);
         info!(staging = %staging.display(), "Wabbajack profile: deploying from staging");
 
-        deploy_mo2_to_game(&staging, &install_dir, false)
+        let deployed_staging = deploy_mo2_to_game(&staging, &install_dir, false)
             .await
             .context("Wabbajack deploy from staging failed")?;
 
@@ -110,7 +110,7 @@ pub(crate) async fn handle_at(
             super::install::configure_wine_overrides(
                 profile.game_id.as_str(),
                 &install_dir,
-                &staging,
+                &deployed_staging,
             )
             .await
             .context("Wine DLL override configuration failed")?;
@@ -361,12 +361,10 @@ pub(super) async fn validate_at(
     plugin.mod_root_at(install, prefix)?;
     let resolved = resolver::resolve(profile)?;
     if matches!(&profile.source, ProfileSource::Wabbajack { .. }) {
+        let staging = paths::staging_dir().join(&profile.name);
         anyhow::ensure!(
-            paths::staging_dir()
-                .join(&profile.name)
-                .join("mods")
-                .is_dir(),
-            "Wabbajack staging mods directory is missing"
+            modde_sources::wabbajack::runner::has_deployable_wabbajack_staging(&staging, install)?,
+            "Wabbajack staging is missing"
         );
     } else {
         for id in &resolved.order {

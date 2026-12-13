@@ -110,6 +110,7 @@ impl Modde {
     pub(crate) fn start_tools_load(&mut self) -> Task<Message> {
         let Some(request) = self.tool_load_request() else {
             self.tool_state.entries.clear();
+            self.tool_state.graphics = None;
             self.tool_state.active_tool_id = None;
             self.tool_state.game_label = None;
             self.tool_state.game_dir_configured = false;
@@ -170,6 +171,7 @@ impl Modde {
     }
 
     pub(crate) fn apply_tool_snapshot(&mut self, snapshot: ToolLoadSnapshot) {
+        self.tool_state.graphics = snapshot.graphics;
         self.tool_state.entries = snapshot.entries;
         self.tool_state.active_tool_id = snapshot.active_tool_id;
         self.tool_state.game_label = snapshot.game_label;

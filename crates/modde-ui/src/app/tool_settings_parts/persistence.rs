@@ -91,6 +91,7 @@ fn apply_optiscaler_setting_side_effects(
     option_catalog: &mut ToolOptionCatalog,
     optiscaler_releases: &[modde_games::tools::ToolReleaseSummary],
 ) {
+    modde_games::tools::optiscaler::record_manual_setting(config, key);
     if key == "optiscaler_profile"
         && let Some(profile_id) = config.get_str("optiscaler_profile").map(str::to_string)
     {
@@ -292,36 +293,15 @@ fn adopt_optiscaler_for_game_blocking(
     let mut config =
         load_tool_config_or_default_blocking(&db, &typed_game_id, tool, context.as_ref())?;
     modde_games::tools::optiscaler::apply_game_defaults(&mut config, context.as_ref());
-    let managed = modde_games::tools::optiscaler::managed_paths_from_config(&config);
-    let state =
-        modde_games::tools::optiscaler::scan_optiscaler_install(&game_id, &game_dir, &managed)
-            .map_err(|err| err.to_string())?;
-    let paths = state
-        .recognized_files
-        .iter()
-        .map(|file| state.executable_dir.join(&file.rel_path))
-        .map(|path| {
-            path.strip_prefix(&game_dir)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/")
-        })
-        .collect::<Vec<_>>();
-    let applied = modde_games::tools::AppliedFiles {
-        files: paths.iter().map(PathBuf::from).collect(),
-    };
-    config.enabled = true;
-    config.set(
-        "managed_manifest",
-        modde_games::tools::optiscaler::managed_manifest_json(&game_dir, &applied),
-    );
-    save_tool_config_with_reason_blocking(&db, &typed_game_id, "optiscaler", &config, "ui:adopt")?;
-    crate::app::block_on(db.clear_applied_files(&typed_game_id, "optiscaler"))
-        .map_err(|err| err.to_string())?;
-    crate::app::block_on(db.save_applied_files(&typed_game_id, "optiscaler", &paths))
-        .map_err(|err| err.to_string())?;
+    let count = crate::app::block_on(modde_games::tools::graphics::adopt_optiscaler(
+        &db,
+        &typed_game_id,
+        &game_dir,
+        &mut config,
+    ))
+    .map_err(|err| err.to_string())?;
     Ok(ToolSettingWriteResult {
-        status_message: format!("Adopted OptiScaler ({} file(s))", paths.len()),
+        status_message: format!("Adopted OptiScaler ({count} file(s))"),
         tool_option_catalog: None,
     })
 }

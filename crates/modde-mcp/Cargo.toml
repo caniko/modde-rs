@@ -1,0 +1,61 @@
+[package]
+name = "modde-mcp"
+version.workspace = true
+description = "MCP stdio server for the modde game mod manager"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = [
+  "bethesda",
+  "all-games",
+  "modde-core/postgres",
+  "modde-sources/rar",
+  "modde-sources/bethesda-archives",
+  "modde-games/linux-integrations",
+  "modde-sources/linux-integrations",
+  "modde-games/macos-integrations",
+  "modde-sources/macos-integrations",
+]
+all-games = [
+  "bg3",
+  "cyberpunk",
+  "modde-games/all-games",
+  "modde-sources/all-games",
+]
+bg3 = ["modde-sources/bg3"]
+cyberpunk = ["modde-sources/cyberpunk"]
+bethesda = ["modde-games/bethesda"]
+
+[dependencies]
+fomod-oxide.workspace = true
+anyhow.workspace = true
+fs2 = "0.4"
+modde-core.workspace = true
+modde-games.workspace = true
+modde-sources.workspace = true
+reqwest.workspace = true
+rmcp = { version = "3.11", default-features = false, features = [
+  "server",
+  "transport-io",
+  "macros",
+] }
+schemars = "1.2"
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-std", "sync"] }
+zip.workspace = true
+toml.workspace = true
+tracing-subscriber.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+rmcp = { version = "3.11", default-features = false, features = ["client"] }
+tokio = { workspace = true, features = ["process"] }

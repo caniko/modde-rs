@@ -193,17 +193,7 @@ impl AppSettings {
     }
 
     pub fn save(&self) {
-        let path = Self::config_path();
-        if let Some(parent) = path.parent()
-            && let Err(e) = std::fs::create_dir_all(parent)
-        {
-            tracing::warn!(error = %e, "failed to create config directory");
-        }
-        if let Ok(s) = toml::to_string_pretty(self)
-            && let Err(e) = std::fs::write(&path, s)
-        {
-            tracing::warn!(error = %e, "failed to write settings file");
-        }
+        self.save_to(&Self::config_path());
     }
 
     /// Get the install path for a game, if configured.
@@ -238,15 +228,12 @@ impl AppSettings {
 
     /// Save settings to a specific file path.
     pub fn save_to(&self, path: &std::path::Path) {
-        if let Some(parent) = path.parent()
-            && let Err(e) = std::fs::create_dir_all(parent)
-        {
-            tracing::warn!(error = %e, "failed to create config directory");
-        }
-        if let Ok(s) = toml::to_string_pretty(self)
-            && let Err(e) = std::fs::write(path, s)
-        {
-            tracing::warn!(error = %e, "failed to write settings file");
+        let result = (|| -> anyhow::Result<()> {
+            let _guard = crate::library::lock_file_blocking(&path.with_extension("lock"))?;
+            crate::library::atomic_write(path, toml::to_string_pretty(self)?.as_bytes())
+        })();
+        if let Err(error) = result {
+            tracing::warn!(%error, path = %path.display(), "failed to write settings file");
         }
     }
 }

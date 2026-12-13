@@ -50,6 +50,9 @@ pub trait GamePlugin: Send + Sync {
     /// override this to deploy to several install-relative destinations.
     fn deploy_to_install(&self, staging: &Path, install: &Path) -> Result<()> {
         let target = self.mod_root(install)?;
+        if target == install {
+            crate::tools::graphics::check_root_overlay(staging, install)?;
+        }
         self.deploy(staging, &target)
     }
 

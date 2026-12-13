@@ -2,51 +2,82 @@
 use super::config::optiscaler_config_reset_reason;
 use super::*;
 
-pub(super) fn apply_for(
+fn patcher_source(source: &Path, config: &ToolConfig) -> PathBuf {
+    if config.get_str("_auto_release").is_some() {
+        managed::patcher_path()
+    } else {
+        optipatcher_asi_source(source)
+    }
+}
+
+pub(in crate::tools) fn stage(
     game_dir: &Path,
     context: Option<&ToolGameContext>,
     config: &ToolConfig,
+    stage_dir: &Path,
+) -> Result<AppliedFiles> {
+    apply_payload(game_dir, context, config, Some(stage_dir))
+}
+
+pub(super) fn apply_payload(
+    game_dir: &Path,
+    context: Option<&ToolGameContext>,
+    config: &ToolConfig,
+    stage: Option<&Path>,
 ) -> Result<AppliedFiles> {
     validate_optiscaler_config(config);
 
     let source_dir = resolve_source_dir(config).context(
         "optiscaler: choose a GitHub release, local directory, or install fgmod/goverlay",
     )?;
+    if config.get_str("_auto_release").is_some() {
+        managed::verify_source(config, &source_dir)?;
+    }
 
-    let dll_name = config
-        .get_str("proxy_dll")
-        .or_else(|| config.get_str("dll_name"))
-        .unwrap_or("dxgi.dll");
-    let target_dir = context
-        .and_then(|context| context.executable_dir.clone())
-        .unwrap_or_else(|| legacy_target_dir(game_dir, config));
+    let dll_name = proxy_name(config)?;
+    let target_dir = target_dir(game_dir, context, config)?;
 
-    std::fs::create_dir_all(&target_dir)
-        .with_context(|| format!("failed to create {}", target_dir.display()))?;
+    let optiscaler_dll = source_dir.join("OptiScaler.dll");
+    let dest = modde_core::fs::case_match_path(&target_dir, Path::new(dll_name))?;
+    anyhow::ensure!(
+        optiscaler_dll.is_file(),
+        "optiscaler: missing OptiScaler.dll"
+    );
+    check_proxy_destination(game_dir, &dest, config)?;
+    let proxy = relative_to_game(game_dir, &dest)?;
+    crate::tools::graphics::destination(game_dir, &proxy)?;
+    let existing_ini = modde_core::fs::case_match_path(&target_dir, Path::new("OptiScaler.ini"))?;
     let applied_paths = managed_paths_from_config(config);
-    let existing = scan_optiscaler_install_in_dir(&target_dir, &applied_paths)?;
-    if matches!(
-        existing.status,
-        OptiScalerInstallStatus::Unmanaged
-            | OptiScalerInstallStatus::PartiallyManaged
-            | OptiScalerInstallStatus::Conflicted
-    ) {
+    let existing = scan_in_installation(game_dir, &target_dir, &applied_paths)?;
+    if stage.is_some()
+        && matches!(
+            existing.status,
+            OptiScalerInstallStatus::Unmanaged
+                | OptiScalerInstallStatus::PartiallyManaged
+                | OptiScalerInstallStatus::Conflicted
+        )
+    {
         backup_optiscaler_install(context.map(|context| context.game_id.as_str()), &existing)?;
     }
-    remove_stale_proxy_dlls(&target_dir, dll_name)?;
+    let game_dir = stage.unwrap_or(game_dir);
+    let dest = game_dir.join(&proxy);
+    let target_dir = game_dir.join(proxy.parent().context("missing proxy parent")?);
+    std::fs::create_dir_all(&target_dir)?;
 
     let mut applied = AppliedFiles::default();
 
     // Copy OptiScaler as the requested DLL name
-    let optiscaler_dll = source_dir.join("OptiScaler.dll");
-    if optiscaler_dll.exists() {
-        let dest = target_dir.join(dll_name);
-        std::fs::copy(&optiscaler_dll, &dest)
-            .with_context(|| format!("failed to copy OptiScaler to {}", dest.display()))?;
-        let rel = relative_to_game(game_dir, &dest)?;
-        applied.files.push(rel);
-        info!(as_dll = %dll_name, "applied OptiScaler DLL");
+    let temp = tempfile::NamedTempFile::new_in(&target_dir)?;
+    std::fs::copy(&optiscaler_dll, temp.path())
+        .with_context(|| format!("failed to prepare OptiScaler for {}", dest.display()))?;
+    if check_proxy_destination(game_dir, &dest, config)? {
+        temp.persist(&dest)?;
+    } else {
+        temp.persist_noclobber(&dest)?;
     }
+    let rel = relative_to_game(game_dir, &dest)?;
+    applied.files.push(rel);
+    info!(as_dll = %dll_name, "applied OptiScaler DLL");
 
     // Copy OptiScaler.ini if present (or generate default)
     let ini_src = source_dir.join("OptiScaler.ini");
@@ -58,7 +89,7 @@ pub(super) fn apply_for(
         } else {
             apply_ini_overrides_with_existing(
                 &ini_src,
-                ini_dest.exists().then_some(&ini_dest),
+                existing_ini.exists().then_some(&existing_ini),
                 &ini_dest,
                 config,
             )?;
@@ -81,6 +112,7 @@ pub(super) fn apply_for(
                 continue;
             };
             if !name.eq_ignore_ascii_case("OptiScaler.dll")
+                && !name.eq_ignore_ascii_case(dll_name)
                 && !name.eq_ignore_ascii_case("OptiScaler.ini")
                 && !name.eq_ignore_ascii_case(FSR4_DLL_NAME)
                 && name.to_ascii_lowercase().ends_with(".dll")
@@ -110,7 +142,7 @@ pub(super) fn apply_for(
     }
 
     if config.get_bool("enable_optipatcher") {
-        let optipatcher_src = optipatcher_asi_source(&source_dir);
+        let optipatcher_src = patcher_source(&source_dir, config);
         if !optipatcher_src.is_file() {
             anyhow::bail!(
                 "optiscaler: OptiPatcher.asi is required but not cached; install or update the selected OptiScaler release first"
@@ -127,29 +159,47 @@ pub(super) fn apply_for(
         applied.files.push(rel);
     }
 
-    if source_dir.join("D3D12_OptiScaler").is_dir() {
-        let dest = target_dir.join("D3D12_OptiScaler");
-        copy_dir_recursive(&source_dir.join("D3D12_OptiScaler"), &dest)?;
-        collect_relative_files(game_dir, &dest, &mut applied.files)?;
+    let d3d12_src =
+        modde_core::fs::case_match_path(&source_dir, Path::new(OPTISCALER_AGILITY_DIR))?;
+    if d3d12_src.is_dir() {
+        let dest = target_dir.join(OPTISCALER_AGILITY_DIR);
+        copy_dir_recursive(game_dir, &d3d12_src, &dest, &mut applied.files)?;
     }
 
     Ok(applied)
 }
 
-fn remove_stale_proxy_dlls(target_dir: &Path, selected_proxy: &str) -> Result<()> {
-    for proxy in OPTISCALER_PROXY_DLLS {
-        if proxy.eq_ignore_ascii_case(selected_proxy) {
-            continue;
-        }
-        let path = target_dir.join(proxy);
-        if path.is_file() {
-            std::fs::remove_file(&path).with_context(|| {
-                format!("failed to remove stale OptiScaler proxy {}", path.display())
-            })?;
-            info!(path = %path.display(), selected_proxy = %selected_proxy, "removed stale OptiScaler proxy");
-        }
-    }
-    Ok(())
+fn check_proxy_destination(game_dir: &Path, dest: &Path, config: &ToolConfig) -> Result<bool> {
+    let metadata = match std::fs::symlink_metadata(dest) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let owned = || -> Result<bool> {
+        let path = normalize_rel_path(relative_to_game(game_dir, dest)?.to_string_lossy());
+        let expected = config
+            .settings
+            .get("managed_manifest")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .find_map(|entry| {
+                let name = entry.get("path")?.as_str()?;
+                (normalize_rel_path(name) == path)
+                    .then(|| entry.get("hash")?.as_str())
+                    .flatten()
+            });
+        Ok(match expected {
+            Some(hash) => file_hash_hex(dest)? == hash,
+            None => false,
+        })
+    };
+    anyhow::ensure!(
+        metadata.is_file() && (super::scan::is_likely_optiscaler_proxy(dest) || owned()?),
+        "refusing to overwrite an unowned OptiScaler proxy: {}",
+        dest.display()
+    );
+    Ok(true)
 }
 
 pub(super) fn preview_apply_for(
@@ -163,15 +213,10 @@ pub(super) fn preview_apply_for(
         ));
     };
 
-    let dll_name = config
-        .get_str("proxy_dll")
-        .or_else(|| config.get_str("dll_name"))
-        .unwrap_or("dxgi.dll");
-    let target_dir = context
-        .and_then(|context| context.executable_dir.clone())
-        .unwrap_or_else(|| legacy_target_dir(game_dir, config));
+    let dll_name = proxy_name(config)?;
+    let target_dir = target_dir(game_dir, context, config)?;
     let applied_paths = managed_paths_from_config(config);
-    let existing = scan_optiscaler_install_in_dir(&target_dir, &applied_paths)?;
+    let existing = scan_in_installation(game_dir, &target_dir, &applied_paths)?;
     let mut preview = ToolApplyPreview::default();
 
     let optiscaler_dll = source_dir.join("OptiScaler.dll");
@@ -179,7 +224,7 @@ pub(super) fn preview_apply_for(
         preview_source_file(
             game_dir,
             &optiscaler_dll,
-            &target_dir.join(dll_name),
+            &modde_core::fs::case_match_path(&target_dir, Path::new(dll_name))?,
             &mut preview,
         )?;
     } else {
@@ -224,6 +269,7 @@ pub(super) fn preview_apply_for(
                 continue;
             };
             if !name.eq_ignore_ascii_case("OptiScaler.dll")
+                && !name.eq_ignore_ascii_case(dll_name)
                 && !name.eq_ignore_ascii_case("OptiScaler.ini")
                 && !name.eq_ignore_ascii_case(FSR4_DLL_NAME)
                 && name.to_ascii_lowercase().ends_with(".dll")
@@ -251,7 +297,7 @@ pub(super) fn preview_apply_for(
     }
 
     if config.get_bool("enable_optipatcher") {
-        let optipatcher_src = optipatcher_asi_source(&source_dir);
+        let optipatcher_src = patcher_source(&source_dir, config);
         if optipatcher_src.is_file() {
             preview_source_file(
                 game_dir,
@@ -267,12 +313,13 @@ pub(super) fn preview_apply_for(
         }
     }
 
-    let d3d12_src = source_dir.join("D3D12_OptiScaler");
+    let d3d12_src =
+        modde_core::fs::case_match_path(&source_dir, Path::new(OPTISCALER_AGILITY_DIR))?;
     if d3d12_src.is_dir() {
         preview_dir_recursive(
             game_dir,
             &d3d12_src,
-            &target_dir.join("D3D12_OptiScaler"),
+            &target_dir.join(OPTISCALER_AGILITY_DIR),
             &mut preview,
         )?;
     }

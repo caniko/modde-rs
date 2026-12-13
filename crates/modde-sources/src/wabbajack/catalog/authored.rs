@@ -117,6 +117,7 @@ pub(in crate::wabbajack::catalog) async fn download_authored_wabbajack_file(
     munged_name: &str,
     base_url: &str,
     output_dir: &Path,
+    expected_hash: Option<u64>,
 ) -> Result<PathBuf> {
     let page = fetch_authored_files_download_page(client, munged_name, base_url).await?;
     let file_name = sanitize_file_name(&page.file_name);
@@ -125,8 +126,16 @@ pub(in crate::wabbajack::catalog) async fn download_authored_wabbajack_file(
         tokio::fs::create_dir_all(parent).await?;
     }
 
-    download_authored_file_parts_from_page(client, page, munged_name, base_url, &dest, None, None)
-        .await?;
+    download_authored_file_parts_from_page(
+        client,
+        page,
+        munged_name,
+        base_url,
+        &dest,
+        expected_hash,
+        None,
+    )
+    .await?;
     Ok(dest)
 }
 

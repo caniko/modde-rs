@@ -17,4 +17,5 @@ pub(crate) mod preflight;
 pub mod readiness;
 pub mod runner;
 pub mod staging;
+pub mod update;
 pub mod validator;

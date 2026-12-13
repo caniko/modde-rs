@@ -8,6 +8,8 @@ use modde_core::resolver::GameId;
 use modde_games::tools::{GameTool, ToolConfig, ToolGameContext, ToolSettingKind, ToolSettingSpec};
 
 mod exec;
+mod graphics;
+pub use graphics::{handle_graphics, handle_preset, handle_renodx};
 mod releases;
 
 pub use exec::{
@@ -1220,6 +1222,9 @@ fn set_config_value(config: &mut ToolConfig, key: &str, value: serde_json::Value
         set_nested_ini_override(config, path, value);
     } else {
         config.set(key, value);
+        if config.tool_id == "optiscaler" {
+            modde_games::tools::optiscaler::record_manual_setting(config, key);
+        }
     }
 }
 
@@ -1395,6 +1400,9 @@ pub async fn handle_configure(
                 .map(|obj| obj.remove(reset_key));
             println!("  {reset_key} = (removed)");
         }
+        if tool_id == "optiscaler" {
+            modde_games::tools::optiscaler::record_manual_setting(&mut config, reset_key);
+        }
     }
 
     let settings_json = serde_json::to_string(&config.settings)?;
@@ -1422,8 +1430,11 @@ pub async fn handle_configure(
 }
 
 pub async fn handle_setup(options: ToolSetupOptions) -> Result<()> {
+    if options.tool_id == "reshade" {
+        return graphics::setup_reshade(options).await;
+    }
     if options.tool_id != "optiscaler" {
-        anyhow::bail!("guided setup currently supports only optiscaler");
+        anyhow::bail!("guided setup supports optiscaler and reshade");
     }
     if !matches!(options.hardware_tuning.as_str(), "auto" | "manual") {
         anyhow::bail!("hardware tuning must be 'auto' or 'manual'");
@@ -1483,7 +1494,9 @@ pub async fn handle_setup(options: ToolSetupOptions) -> Result<()> {
         return Ok(());
     }
 
-    save_tool_config(&db, &options.game, &options.tool_id, &loaded.config).await?;
+    if !options.apply {
+        save_tool_config(&db, &options.game, &options.tool_id, &loaded.config).await?;
+    }
     println!("Configured OptiScaler for {}", options.game);
     print_optiscaler_effective_summary(&options.tool_id, &loaded.config);
     println!(
@@ -1499,27 +1512,16 @@ pub async fn handle_setup(options: ToolSetupOptions) -> Result<()> {
     );
 
     if options.apply {
-        let applied =
-            loaded
-                .tool
-                .apply_for(&loaded.install_dir, Some(&loaded.context), &loaded.config)?;
-        let rel_paths: Vec<String> = applied
-            .files
-            .iter()
-            .map(|path| path.to_string_lossy().to_string())
-            .collect();
-        db.save_applied_files(
+        let applied = modde_games::tools::graphics::apply_tool(
+            &db,
             &GameId::from(options.game.as_str()),
-            &options.tool_id,
-            &rel_paths,
+            &loaded.install_dir,
+            Some(&loaded.context),
+            &mut loaded.config,
+            "setup",
+            |_, _| Ok(()),
         )
         .await?;
-        let mut updated_config = loaded.config.clone();
-        updated_config.set(
-            "managed_manifest",
-            modde_games::tools::optiscaler::managed_manifest_json(&loaded.install_dir, &applied),
-        );
-        save_tool_config(&db, &options.game, &options.tool_id, &updated_config).await?;
         println!(
             "Applied OptiScaler ({} files) to {}",
             applied.files.len(),
@@ -1543,7 +1545,7 @@ async fn configure_optiscaler_source(
     options: &ToolSetupOptions,
 ) -> Result<()> {
     if let Some(path) = &options.local_source_dir {
-        config.set("source_mode", serde_json::json!("local_dir"));
+        set_config_value(config, "source_mode", serde_json::json!("local_dir"));
         config.set(
             "local_source_dir",
             serde_json::json!(path.display().to_string()),
@@ -1559,7 +1561,7 @@ async fn configure_optiscaler_source(
     match options.source.as_str() {
         "local" => anyhow::bail!("--source local requires --local-source-dir"),
         "fgmod" => {
-            config.set("source_mode", serde_json::json!("goverlay_fgmod"));
+            set_config_value(config, "source_mode", serde_json::json!("goverlay_fgmod"));
             return Ok(());
         }
         "official" if options.upgrade => {
@@ -1648,7 +1650,7 @@ fn apply_release_selection_to_config(config: &mut ToolConfig, tag: &str, asset: 
     } else {
         config.set("source_mode", serde_json::json!("github_release"));
     }
-    config.set("release_tag", serde_json::json!(tag));
+    set_config_value(config, "release_tag", serde_json::json!(tag));
     config.set("release_asset", serde_json::json!(asset));
 }
 
@@ -1816,32 +1818,21 @@ pub async fn handle_apply(tool_id: &str, game_id: &str, dry_run: bool) -> Result
         return Ok(());
     }
 
-    let applied = tool.apply_for(&install_dir, Some(&context), &config)?;
-
-    if applied.files.is_empty() {
+    if !matches!(tool_id, "reshade" | "optiscaler") {
         println!("No files to apply for {}", tool.display_name());
         return Ok(());
     }
-
-    // Record applied files in the database
-    let rel_paths: Vec<String> = applied
-        .files
-        .iter()
-        .map(|p| p.to_string_lossy().to_string())
-        .collect();
-
-    db.save_applied_files(&GameId::from(game_id), tool_id, &rel_paths)
-        .await?;
-    if tool_id == "optiscaler" {
-        let mut updated_config = config.clone();
-        updated_config.set(
-            "managed_manifest",
-            modde_games::tools::optiscaler::managed_manifest_json(&install_dir, &applied),
-        );
-        let settings_json = serde_json::to_string(&updated_config.settings)?;
-        db.save_tool_config(&GameId::from(game_id), tool_id, true, &settings_json)
-            .await?;
-    }
+    config.enabled = true;
+    let applied = modde_games::tools::graphics::apply_tool(
+        &db,
+        &GameId::from(game_id),
+        &install_dir,
+        Some(&context),
+        &mut config,
+        "apply",
+        |_, _| Ok(()),
+    )
+    .await?;
 
     println!(
         "Applied {} ({} files) to {}",
@@ -1954,38 +1945,40 @@ pub async fn handle_revert(tool_id: &str, game_id: &str) -> Result<()> {
     let tool = modde_games::tools::resolve_tool(tool_id)
         .ok_or_else(|| anyhow::anyhow!("unknown tool: '{tool_id}'"))?;
 
-    let game_plugin = modde_games::resolve_game_plugin(game_id)
-        .ok_or_else(|| anyhow::anyhow!("unsupported game: '{game_id}'"))?;
-
-    let install_dir = game_plugin.detect_install().ok_or_else(|| {
-        anyhow::anyhow!(
-            "could not detect install dir for {}",
-            game_plugin.display_name()
-        )
-    })?;
+    let install_dir = if let Some(plugin) = modde_games::resolve_game_plugin(game_id) {
+        plugin.detect_install().with_context(|| {
+            format!("could not detect install dir for {}", plugin.display_name())
+        })?
+    } else {
+        anyhow::ensure!(tool_id == "optiscaler", "unsupported game: '{game_id}'");
+        let settings = modde_core::settings::AppSettings::load();
+        let mut installs = modde_games::tools::graphics::maintenance::installations(&settings)?;
+        let mut roots = installs
+            .remove(game_id)
+            .with_context(|| format!("no installation for '{game_id}'"))?;
+        anyhow::ensure!(roots.len() == 1, "multiple installations for '{game_id}'");
+        roots.pop_first().context("missing installation")?
+    };
 
     let db = ModdeDb::open().await.context("failed to open database")?;
 
-    let files = db
-        .load_applied_files(&GameId::from(game_id), tool_id)
-        .await?;
-    if files.is_empty() {
+    let count = modde_games::tools::graphics::revert_tool(
+        &db,
+        &GameId::from(game_id),
+        &install_dir,
+        tool_id,
+        matches!(tool_id, "reshade" | "optiscaler"),
+    )
+    .await?;
+    if count == 0 {
         println!("No applied files to revert for {}", tool.display_name());
         return Ok(());
     }
 
-    let applied = modde_games::tools::AppliedFiles {
-        files: files.iter().map(PathBuf::from).collect(),
-    };
-
-    tool.revert(&install_dir, &applied)?;
-    db.clear_applied_files(&GameId::from(game_id), tool_id)
-        .await?;
-
     println!(
         "Reverted {} ({} files) from {}",
         tool.display_name(),
-        files.len(),
+        count,
         install_dir.display(),
     );
 

@@ -38,12 +38,22 @@ mod config;
 mod fgmod;
 mod hardware;
 mod ini;
+pub(super) mod managed;
 mod paths;
 mod profiles;
 mod releases;
 mod runtime;
 mod scan;
 mod settings;
+pub mod wiki;
+pub mod workflow;
+pub use workflow::{
+    OptiScalerAuditReport, OptiScalerAuditStatus, OptiScalerBatchConfigureReport,
+    OptiScalerConfigureAction, OptiScalerConfigureOptions, OptiScalerConfigureReport,
+    OptiScalerGameIssue, OptiScalerHardware, OptiScalerMultiGameAuditReport, audit_game_optiscaler,
+    audit_installed_games_optiscaler, configure_all_optiscaler, configure_game_optiscaler,
+    detect_hardware,
+};
 
 #[cfg(test)]
 mod tests;
@@ -55,9 +65,12 @@ pub use backup::{
 pub use fgmod::{fgmod_restore_commands, fgmod_restore_commands_for_executable_dir};
 pub use hardware::apply_hardware_defaults;
 pub use ini::parse_optiscaler_ini;
-pub use paths::{cached_optipatcher_asi, cached_optipatcher_dir, cached_release_dir};
+pub use paths::{
+    cached_optipatcher_asi, cached_optipatcher_dir, cached_release_dir, game_executable_dir,
+};
 pub use profiles::{
     apply_game_defaults, apply_profile_by_id, managed_manifest_json, managed_paths_from_config,
+    record_manual_setting,
 };
 pub use releases::{
     install_latest_optipatcher, install_optiscaler_release_asset,
@@ -68,7 +81,8 @@ pub use releases::{
 };
 pub use scan::{scan_optiscaler_install, scan_optiscaler_install_in_dir};
 
-use apply::*;
+use apply::preview_apply_for;
+pub(super) use apply::stage;
 use hardware::*;
 use ini::*;
 use paths::*;
@@ -77,6 +91,13 @@ use releases::*;
 use runtime::*;
 use scan::*;
 use settings::*;
+
+pub(super) fn matches_proxy_source(config: &ToolConfig, proxy: &Path) -> Result<bool> {
+    let Some(source) = resolve_source_dir(config) else {
+        return Ok(false);
+    };
+    super::graphics::same_file_contents(proxy, &source.join("OptiScaler.dll"))
+}
 
 const CUSTOM_OPTISCALER_PROFILE: &str = "custom";
 pub const OPTISCALER_SOURCE_OFFICIAL: &str = "github_release";
@@ -88,6 +109,7 @@ pub const FSR4_VARIANT_INT8_402: &str = "int8_402";
 const FSR4_DLL_NAME: &str = "amd_fidelityfx_upscaler_dx12.dll";
 const FSR4_LATEST_DIR: &str = "FSR4_LATEST";
 const FSR4_INT8_DIR: &str = "FSR4_INT8";
+const OPTISCALER_AGILITY_DIR: &str = "D3D12_OptiScaler";
 const OPTIPATCHER_REPO: &str = "optiscaler/OptiPatcher";
 const OPTIPATCHER_ASSET: &str = "OptiPatcher.asi";
 const FP8_EMULATION_ENV_KEY: &str = "DXIL_SPIRV_CONFIG";
@@ -118,7 +140,7 @@ pub const OPTISCALER_COMPANION_FILES: &[&str] = &[
     "nvngx_dlss.dll",
 ];
 
-pub const OPTISCALER_COMPANION_DIRS: &[&str] = &["D3D12_OptiScaler", "plugins"];
+pub const OPTISCALER_COMPANION_DIRS: &[&str] = &[OPTISCALER_AGILITY_DIR, "plugins"];
 
 /// DLLs that fgmod deletes at launch time. If any of these are deployed by
 /// mods or by `OptiScaler` itself, the launch wrapper must restore them.
@@ -132,7 +154,8 @@ pub const FGMOD_DELETED_DLLS: &[&str] = &[
     "OptiScaler.dll",
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OptiScalerInstallStatus {
     Absent,
     Managed,
@@ -153,7 +176,8 @@ impl std::fmt::Display for OptiScalerInstallStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OptiScalerVersionIdentity {
     CachedRelease(String),
     FileMetadata(String),
@@ -172,14 +196,14 @@ impl std::fmt::Display for OptiScalerVersionIdentity {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct OptiScalerDetectedFile {
     pub rel_path: PathBuf,
     pub hash: Option<String>,
     pub managed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct OptiScalerInstallState {
     pub status: OptiScalerInstallStatus,
     pub executable_dir: PathBuf,
@@ -257,7 +281,7 @@ impl GameTool for OptiScaler {
         context: Option<&ToolGameContext>,
         config: &ToolConfig,
     ) -> Result<AppliedFiles> {
-        apply_for(game_dir, context, config)
+        super::graphics::apply(self.tool_id(), game_dir, context, config)
     }
 
     fn preview_apply_for(
@@ -266,7 +290,9 @@ impl GameTool for OptiScaler {
         context: Option<&ToolGameContext>,
         config: &ToolConfig,
     ) -> Result<ToolApplyPreview> {
-        preview_apply_for(game_dir, context, config)
+        let mut preview = preview_apply_for(game_dir, context, config)?;
+        super::graphics::check_preview(self.tool_id(), game_dir, &mut preview)?;
+        Ok(preview)
     }
 
     fn default_config(&self) -> ToolConfig {

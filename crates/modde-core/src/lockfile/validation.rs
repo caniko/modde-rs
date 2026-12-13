@@ -24,6 +24,10 @@ pub fn validate_lock(lock: &ModdeLock) -> Result<()> {
 
 pub(in crate::lockfile) fn validate_payload(payload: &LockPayload) -> Result<()> {
     validate_path_component(&payload.profile.name, "profile name")?;
+    validate_path_component(&payload.profile.game_id, "game id")?;
+    if let crate::profile::ProfileSource::Wabbajack { manifest_hash } = &payload.profile.source {
+        validate_path_component(manifest_hash, "Wabbajack manifest hash")?;
+    }
     let mut seen_mods = HashSet::new();
     for locked_mod in &payload.mods {
         validate_path_component(&locked_mod.mod_id, "mod id")?;
@@ -110,7 +114,7 @@ pub(in crate::lockfile) fn validate_relative_path(path: &str) -> Result<()> {
     let candidate = Path::new(path);
     if path.is_empty()
         || candidate.is_absolute()
-        || path.contains('\\')
+        || path.contains(['\\', '\0'])
         || candidate
             .components()
             .any(|component| !matches!(component, std::path::Component::Normal(_)))
@@ -122,8 +126,13 @@ pub(in crate::lockfile) fn validate_relative_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_path_component(value: &str, label: &str) -> Result<()> {
-    if value.is_empty() || value.contains(['/', '\\', '\0']) || value == "." || value == ".." {
+pub(in crate::lockfile) fn validate_path_component(value: &str, label: &str) -> Result<()> {
+    if value.contains(['/', '\\', '\0'])
+        || !matches!(
+            Path::new(value).components().next(),
+            Some(std::path::Component::Normal(_))
+        )
+    {
         return Err(CoreError::Validation(
             format!("invalid {label} in modde.lock: {value}").into(),
         ));

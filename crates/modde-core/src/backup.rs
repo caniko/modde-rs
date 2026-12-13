@@ -47,6 +47,11 @@ impl BackupManager {
         Ok(Self { backup_dir })
     }
 
+    /// Use an explicit backup directory without creating it for read-only operations.
+    pub fn with_dir(backup_dir: PathBuf) -> Self {
+        Self { backup_dir }
+    }
+
     /// Create a backup of a mod directory, stored as a zip file.
     pub fn create_mod_backup(&self, mod_id: &ModId, mod_dir: &Path) -> Result<BackupEntry> {
         let dest_dir = self.backup_dir.join("mods").join(mod_id.as_str());

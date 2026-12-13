@@ -19,7 +19,7 @@ use crate::error::Result;
 
 /// Current schema version. Bump this and add a migration step (`SQLite` ladder +
 /// Postgres end-state DDL) when the schema changes.
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 17;
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 18;
 
 // ── SQLite schema constants (verbatim from the original rusqlite layer) ──────
 
@@ -31,7 +31,7 @@ mod sqlite_schema;
 pub(crate) use postgres::migrate_postgres;
 use sqlite_schema::{
     SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V8, SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12,
-    SCHEMA_V13, SCHEMA_V14, SCHEMA_V15, SCHEMA_V16, SCHEMA_V17,
+    SCHEMA_V13, SCHEMA_V14, SCHEMA_V15, SCHEMA_V16, SCHEMA_V17, SCHEMA_V18,
 };
 
 async fn sqlite_user_version(pool: &sqlx::SqlitePool) -> Result<i64> {
@@ -233,6 +233,14 @@ pub(crate) async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> Result<()> {
             from = version.max(16),
             to = 17,
             "database schema migrated to V17"
+        );
+    }
+    if version < 18 {
+        sqlx::raw_sql(SCHEMA_V18).execute(pool).await?;
+        info!(
+            from = version.max(17),
+            to = 18,
+            "database schema migrated to V18"
         );
     }
 

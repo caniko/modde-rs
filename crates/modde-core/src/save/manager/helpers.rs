@@ -38,13 +38,13 @@ pub(in crate::save) fn count_tree_entries(repo: &Repository, tree: &git2::Tree) 
     count
 }
 
-/// Recursively collect file paths in a git tree.
-pub(in crate::save) fn collect_tree_paths(
+/// Visit each file path and blob ID in a git tree.
+pub(super) fn visit_tree_blobs(
     repo: &Repository,
     tree: &git2::Tree,
     prefix: &str,
-) -> Vec<String> {
-    let mut paths = Vec::new();
+    visit: &mut impl FnMut(String, git2::Oid),
+) {
     for entry in tree {
         let name = entry.name().unwrap_or("");
         let full = if prefix.is_empty() {
@@ -53,16 +53,15 @@ pub(in crate::save) fn collect_tree_paths(
             format!("{prefix}/{name}")
         };
         match entry.kind() {
-            Some(git2::ObjectType::Blob) => paths.push(full),
+            Some(git2::ObjectType::Blob) => visit(full, entry.id()),
             Some(git2::ObjectType::Tree) => {
                 if let Ok(subtree) = repo.find_tree(entry.id()) {
-                    paths.extend(collect_tree_paths(repo, &subtree, &full));
+                    visit_tree_blobs(repo, &subtree, &full, visit);
                 }
             }
             _ => {}
         }
     }
-    paths
 }
 
 /// Remove active root save entries while preserving Steam Cloud metadata and

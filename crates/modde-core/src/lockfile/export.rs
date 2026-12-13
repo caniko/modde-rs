@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::path::Path;
 
 use super::files::{group_installed_files, lock_store_file};
 use super::generated::{lock_patchers, lock_tool_outputs, lock_wabbajack_manifest};
@@ -17,6 +18,16 @@ pub async fn export_profile_lock(
     db: &ModdeDb,
     profile: &Profile,
     options: ExportOptions,
+) -> Result<ModdeLock> {
+    export_profile_lock_at(db, profile, options, &crate::paths::modde_data_dir()).await
+}
+
+/// Export using the artifact paths under an explicit modde data directory.
+pub async fn export_profile_lock_at(
+    db: &ModdeDb,
+    profile: &Profile,
+    options: ExportOptions,
+    data_dir: &Path,
 ) -> Result<ModdeLock> {
     let profile_id = profile.id.ok_or_else(|| {
         CoreError::Validation(format!("profile '{}' is not persisted", profile.name).into())
@@ -81,17 +92,19 @@ pub async fn export_profile_lock(
 
         let mut locked_files = Vec::with_capacity(files.len());
         for file in files {
-            locked_files.push(lock_store_file(&enabled_mod.mod_id, &file).await.map_err(
-                |error| {
-                    CoreError::Other(
-                        format!(
-                            "failed to lock file for mod '{}': {error}",
-                            enabled_mod.mod_id
+            locked_files.push(
+                lock_store_file(data_dir, &enabled_mod.mod_id, &file)
+                    .await
+                    .map_err(|error| {
+                        CoreError::Other(
+                            format!(
+                                "failed to lock file for mod '{}': {error}",
+                                enabled_mod.mod_id
+                            )
+                            .into(),
                         )
-                        .into(),
-                    )
-                },
-            )?);
+                    })?,
+            );
         }
 
         locked_mods.push(LockedMod {
@@ -120,9 +133,9 @@ pub async fn export_profile_lock(
         .into_iter()
         .map(hidden_file_lock)
         .collect();
-    let patchers = lock_patchers(db, profile).await?;
-    let tool_outputs = lock_tool_outputs(db, &profile.game_id).await?;
-    let wabbajack_manifest = lock_wabbajack_manifest(&profile.source).await?;
+    let patchers = lock_patchers(db, profile, data_dir).await?;
+    let tool_outputs = lock_tool_outputs(db, &profile.game_id, data_dir).await?;
+    let wabbajack_manifest = lock_wabbajack_manifest(&profile.source, data_dir).await?;
 
     if !incomplete.is_empty() && !options.allow_incomplete {
         let details = incomplete

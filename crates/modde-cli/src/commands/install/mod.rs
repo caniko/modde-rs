@@ -144,6 +144,7 @@ pub async fn handle(source: InstallSource) -> Result<()> {
             handle_wabbajack(modde_sources::wabbajack::runner::WabbajackInstallOptions {
                 db: None,
                 path,
+                expected_package_sha256: None,
                 profile_name: profile,
                 game_dir,
                 force,

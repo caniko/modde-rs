@@ -1024,12 +1024,37 @@
     };
   };
   "reshade" = {
+    "addon_support" = {
+      type = "bool";
+      default = null;
+      description = "Confirm full add-on support for a user-supplied DLL. Managed builds use release metadata.";
+      advanced = false;
+    };
+    "architecture" = {
+      type = "enum";
+      default = null;
+      description = "Select the game executable's architecture, not the operating system's.";
+      advanced = false;
+      values = ["64" "32"];
+    };
     "dll_name" = {
       type = "enum";
       default = null;
-      description = "DLL name copied into the executable directory.";
+      description = "Use ReShade64.dll only with OptiScaler's dxgi.dll loader.";
       advanced = false;
-      values = ["dxgi.dll" "d3d11.dll" "dinput8.dll"];
+      values = ["dxgi.dll" "d3d11.dll" "dinput8.dll" "ReShade64.dll"];
+    };
+    "renodx_addon" = {
+      type = "path";
+      default = null;
+      description = "Single-player only. Requires a matching ReShade build with full add-on support.";
+      advanced = false;
+    };
+    "settings_source_dir" = {
+      type = "path";
+      default = null;
+      description = "Optional separate source for ReShade.ini, reshade-presets and reshade-shaders.";
+      advanced = false;
     };
     "source_dir" = {
       type = "path";

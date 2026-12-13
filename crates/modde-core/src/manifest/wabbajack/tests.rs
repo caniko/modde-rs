@@ -347,3 +347,95 @@ fn install_directives_grouped_by_archive_returns_one_batch_per_archive() {
         }]
     ));
 }
+
+#[test]
+fn same_version_republish_keeps_legacy_id_but_has_distinct_cached_bytes() {
+    fn write_package(path: &Path, entry: &str, description: &str) -> Vec<u8> {
+        let json = serde_json::to_vec(&serde_json::json!({
+            "Name": "Project", "Author": "A", "Description": description,
+            "Version": "0.96", "GameType": "Cyberpunk2077",
+        }))
+        .unwrap();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        zip.start_file(entry, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&json).unwrap();
+        zip.finish().unwrap();
+        json
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old.wabbajack");
+    let new = temp.path().join("new.wabbajack");
+    let old_json = write_package(&old, "modlist", "before");
+    let new_json = write_package(&new, "modlist.json", "after");
+    let before = compute_package_digests(&old).unwrap();
+    let after = compute_package_digests(&new).unwrap();
+    assert_eq!(before.manifest_id, after.manifest_id);
+    assert_ne!(before.package_sha256, after.package_sha256);
+    assert_eq!(
+        before.modlist_json_sha256,
+        crate::hash::sha256_hex(&old_json)
+    );
+    assert_eq!(
+        after.modlist_json_sha256,
+        crate::hash::sha256_hex(&new_json)
+    );
+    for (path, digests) in [(&old, &before), (&new, &after)] {
+        let bytes = std::fs::read(path).unwrap();
+        let key = wabbajack_package_cache_path(&digests.package_sha256).unwrap();
+        let cache = temp.path().join("cache").join(key.file_name().unwrap());
+        assert_eq!(digests.package_sha256, crate::hash::sha256_hex(&bytes));
+        assert_eq!(digests.package_size, bytes.len() as u64);
+        assert_eq!(
+            parse_b64_hash(&digests.package_xxhash64_b64),
+            Some(xxhash_rust::xxh64::xxh64(&bytes, 0))
+        );
+        assert_eq!(
+            cache_package_at(path, digests, cache.clone()).unwrap(),
+            cache
+        );
+        assert_eq!(std::fs::read(&cache).unwrap(), bytes);
+    }
+    let bad_key = temp.path().join("changed.wabbajack");
+    assert!(cache_package_at(&new, &before, bad_key.clone()).is_err());
+    assert!(!bad_key.exists());
+}
+
+#[test]
+fn cache_self_copy_requires_existing_matching_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cached.wabbajack");
+    let digests = WabbajackPackageDigests {
+        package_sha256: crate::hash::sha256_hex(b"approved"),
+        package_xxhash64_b64: String::new(),
+        modlist_json_sha256: String::new(),
+        package_size: 8,
+        manifest_id: String::new(),
+    };
+    assert!(cache_package_at(&path, &digests, path.clone()).is_err());
+    std::fs::write(&path, b"wrong").unwrap();
+    assert!(cache_package_at(&path, &digests, path.clone()).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"wrong");
+    std::fs::write(&path, b"approved").unwrap();
+    assert_eq!(
+        cache_package_at(&path, &digests, path.clone()).unwrap(),
+        path
+    );
+}
+
+#[test]
+fn modlist_read_caps_actual_bytes_and_accepts_exact_limit() {
+    let mut input = std::io::Cursor::new(b"12345678");
+    assert!(
+        read_bounded_modlist(&mut input, 4)
+            .unwrap_err()
+            .to_string()
+            .contains("4-byte size limit")
+    );
+    assert_eq!(input.position(), 5);
+    assert_eq!(
+        read_bounded_modlist(b"1234".as_slice(), 4).unwrap(),
+        b"1234"
+    );
+}

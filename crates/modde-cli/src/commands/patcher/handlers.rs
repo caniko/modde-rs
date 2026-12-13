@@ -10,10 +10,10 @@ use modde_core::{CommandSettings, PatcherStageRow, PatcherStageSettings, Synthes
 
 use crate::commands::{load_profile_or_default, parse_env};
 
-use super::fs_ops::{require_profile_id, stage_generated_dir};
-use super::pipeline::{
-    load_stage_manifests, run_enabled_pipeline, run_stage, validate_stage_definition,
-    validate_stage_runtime, validate_synthesis_game,
+use modde_games::patcher::{
+    StageOutcome, load_stage_manifests, require_profile_id, run_enabled_pipeline, run_stage,
+    stage_generated_dir, validate_stage_definition, validate_stage_runtime,
+    validate_synthesis_game,
 };
 
 pub async fn handle_list(profile_name: Option<String>, game_id: Option<String>) -> Result<()> {
@@ -258,7 +258,7 @@ pub async fn handle_run_stage(
         .context("failed to resolve game mod root for patcher pipeline")?;
     let stages = pm.db().list_patcher_stages(profile_id).await?;
     let mut manifests = load_stage_manifests(pm.db(), profile_id, &stages).await?;
-    run_stage(
+    let outcome = run_stage(
         pm.db(),
         &profile,
         game_plugin,
@@ -269,7 +269,10 @@ pub async fn handle_run_stage(
         &mut manifests,
     )
     .await?;
-    println!("Ran patcher stage '{name}' for {}", profile.name);
+    match outcome {
+        StageOutcome::Ran => println!("Ran patcher stage '{name}' for {}", profile.name),
+        StageOutcome::CacheHit => print_cache_hit(name),
+    }
     Ok(())
 }
 
@@ -289,7 +292,7 @@ pub async fn handle_run(profile_name: Option<String>, game_id: Option<String>) -
     let context = crate::commands::installation_context(profile.game_id.as_str(), &pm).await?;
     let install_dir = context.game.install_path.context("installation missing")?;
 
-    let ran = run_enabled_pipeline(
+    let report = run_enabled_pipeline(
         &pm,
         &profile,
         game_plugin,
@@ -297,8 +300,15 @@ pub async fn handle_run(profile_name: Option<String>, game_id: Option<String>) -
         context.prefix.as_deref(),
     )
     .await?;
-    println!("Ran {ran} patcher stage(s) for {}", profile.name);
+    for name in &report.skipped {
+        print_cache_hit(name);
+    }
+    println!("Ran {} patcher stage(s) for {}", report.ran, profile.name);
     Ok(())
+}
+
+fn print_cache_hit(name: &str) {
+    println!("Skipped patcher stage '{name}' (cache hit)");
 }
 
 pub async fn run_enabled_for_deploy_at(
@@ -308,5 +318,7 @@ pub async fn run_enabled_for_deploy_at(
     install_dir: &Path,
     prefix: Option<&Path>,
 ) -> Result<usize> {
-    run_enabled_pipeline(pm, profile, game_plugin, install_dir, prefix).await
+    run_enabled_pipeline(pm, profile, game_plugin, install_dir, prefix)
+        .await
+        .map(|report| report.ran)
 }

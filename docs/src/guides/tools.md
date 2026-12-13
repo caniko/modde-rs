@@ -54,6 +54,8 @@ modde tool releases <tool_id> --game skyrim-se
 modde tool install-release <tool_id> --game skyrim-se --tag <tag> --asset <asset>
 ```
 
+ReShade and OptiScaler both support `releases` and `install-release` (`supports_releases() == true`). The `profiles` and `sources` commands are specific to OptiScaler.
+
 `configure` parses each `key=value` pair: `true`/`false` become booleans, anything that parses as a number becomes a number, and everything else is stored as a string. `enable` and `configure` regenerate the tool's config file when it has one; `disable` preserves stored settings so re-enabling restores them.
 
 ## Checking status
@@ -184,6 +186,27 @@ No files; `apply`/`revert` are no-ops. Disabling removes `gamemoderun` from the 
 
 ---
 
+## Automatic graphics maintenance
+
+Preview compatible tools across installed games, then apply the plan to one game:
+
+```bash
+modde tool graphics --all
+modde tool graphics --game cyberpunk2077 --apply
+```
+
+Use `--all --apply` to apply compatible plans across the library. Modde skips ambiguous installations and games that need manual compatibility checks. It keeps manual selections and local builds. ReShade and RenoDX require a verified single-player match. Only active HDR output can select an automatic RenoDX add-on.
+
+When you launch through modde, it checks automatically managed files and restores missing copies from verified backups. It leaves edited files alone. It checks releases daily and when the display or game executable changes. If ReShade uses OptiScaler's loader, roll back ReShade before changing OptiScaler.
+
+If graphics verification fails, modde stops launches that use a named or active mod profile. Check **Tools → Graphics** for the affected files before retrying. A download failure alone doesn't block a profile launch if the installed files still pass verification.
+
+Automatic OptiScaler installs use SHA-256 hashes bundled with modde for the release archive, DLLs and optional OptiPatcher. A changed download or unrecognized binary stops deployment. Update modde for new trusted releases. Manual release and local folder selections stay under your control.
+
+Open **Tools → Graphics** to see detected output, GPU, executable bitness, installed versions and compatibility warnings. **Roll back** removes the selected component and stops its automatic updates. Rolling back ReShade also removes its managed RenoDX add-on.
+
+For OptiScaler installations managed here, MCP removal also restores the original files. Preview the changes with `tools_and_exec` (`tool_remove`) or `optiscaler_configure` (`remove`) before setting `dry_run` to `false`.
+
 ## ReShade
 
 **Category:** Post-Processing · Wine/Proton · enabled via proxy-DLL copy + Wine DLL override.
@@ -195,10 +218,64 @@ ReShade injects post-processing shaders into DirectX games running under Wine/Pr
 | Key | Section | Type | Notes |
 | --- | --- | --- | --- |
 | `source_dir` | Source | path | Directory holding ReShade DLLs, `ReShade.ini`, and shader folders. **Required** for apply. |
-| `dll_name` | Deployment | select | `dxgi.dll` (default), `d3d11.dll`, or `dinput8.dll` |
+| `settings_source_dir` | Source | path | Optional separate folder for `ReShade.ini`, shaders and presets. |
+| `architecture` | Deployment | select | Game executable bitness: `64` (default) or `32`. |
+| `renodx_addon` | HDR | path | Game-specific `renodx-*.addon64` or `renodx-*.addon32`. |
+| `addon_support` | HDR | bool | Confirm full add-on support for a local DLL. Managed builds use the selected release variant. |
+| `dll_name` | Deployment | select | `dxgi.dll` (default), `d3d11.dll`, `dinput8.dll`, or `ReShade64.dll` for OptiScaler |
 | `derived_executable_dir` | Detected Game | read-only | Where files land, derived from the game's metadata |
 
-Because ReShade binaries are Windows files the user supplies, ReShade always reports as "available (user-provided)"; you must point `source_dir` at a folder you have populated.
+### Install or update
+
+ReShade reports as available even before you choose a source. Either supply a local folder or select a version from [ReShade](https://reshade.me/#download). For example:
+
+```bash
+modde tool releases reshade --game cyberpunk2077
+modde tool install-release reshade --game cyberpunk2077 \
+  --tag 6.8.0 --asset ReShade_Setup_6.8.0_Addon.exe
+modde tool apply reshade --game cyberpunk2077 --dry-run
+modde tool apply reshade --game cyberpunk2077
+```
+
+Modde lists only releases with trusted SHA-256 hashes bundled in this version of modde. It verifies the installer and both DLLs without running the installer. It checks cached DLLs again before use. If a release is missing, update modde or explicitly select a local build.
+
+`install-release` selects the cache as `source_dir` and keeps an existing local folder as `settings_source_dir`. For offline use, substitute `install-release-from-path` and append the setup file path. The same hashes apply to offline imports.
+
+### Automatic setup
+
+Preview the recommended build, apply the upgrade, or undo it:
+
+```bash
+modde tool setup reshade --game cyberpunk2077 --upgrade --dry-run
+modde tool setup reshade --game cyberpunk2077 --upgrade --apply
+modde tool revert reshade --game cyberpunk2077
+```
+
+`--upgrade` applies the latest matching build automatically. `--apply` alone reuses your selected build or downloads one on first use. To supply local files, pass `--local-source-dir /path/to/reshade`. Without either flag, setup saves settings only. `--dry-run` never deploys files: it checks local payloads or looks up the recommended release without downloading the installer or add-on.
+
+On Linux, setup checks the current HDR signal on every enabled display. Monitor capability alone isn't enough. If all outputs use HDR and a known single-player game has exactly one stable RenoDX match for its architecture, an upgrade installs that add-on and the full ReShade build. Modde sets `PROTON_ENABLE_HDR=1` for that game while HDR output is active. Setup doesn't change desktop or monitor settings.
+
+Every RenoDX snapshot, including one you select with `--asset`, must match the SHA-256 hash modde ships for that game and filename. If the upstream file changes, modde won't install the replacement until a modde update includes its hash.
+
+SDR, mixed or unreadable outputs select standard ReShade. Run `--upgrade` again after changing displays to update the selection. This removes a previously automatic add-on but preserves a manually selected one and its full add-on build.
+
+Setup checks the Windows executables in the game's executable directory. If they disagree on bitness, configure ReShade manually. Setup uses `dxgi.dll` when free. If an enabled, verified 64-bit OptiScaler installation owns `dxgi.dll`, modde instead [loads ReShade through OptiScaler](https://github.com/optiscaler/OptiScaler/wiki/Compatibility-with-other-mods-%28Reshade,-SpecialK%29#reshade). It installs `ReShade64.dll` and changes `[Plugins] LoadReshade=auto` to `true` without adding another Wine override. An explicit `false` or unknown proxy blocks setup.
+
+Revert ReShade before changing OptiScaler or switching proxies. Revert restores the original `OptiScaler.ini`.
+
+### RenoDX HDR
+
+Use the full add-on build of ReShade 6.8.0 or newer **only in single-player games**. Check [RenoDX game support](https://github.com/clshortfuse/renodx/wiki/Mods) and the game's HDR requirements. Installing the add-on does not turn on HDR in your operating system or display.
+
+```bash
+modde tool renodx --game cyberpunk2077
+modde tool renodx --game cyberpunk2077 --asset renodx-cp2077.addon64
+modde tool apply reshade --game cyberpunk2077
+```
+
+The first command lists pinned snapshots for the game's Steam ID. The second verifies the download and sets `renodx_addon`. Apply checks the architecture and verifies the snapshot again before installing it beside the proxy. Revert removes both together.
+
+If there's no match, you can set `renodx_addon` to a local file you trust. Modde checks its architecture but doesn't require a snapshot hash.
 
 ### Apply / revert
 
@@ -208,7 +285,7 @@ Because ReShade binaries are Windows files the user supplies, ReShade always rep
 2. `ReShade.ini` if present, and
 3. the `reshade-shaders/` and `reshade-presets/` directories if present (copied recursively).
 
-modde records every file it wrote so `modde tool revert reshade` removes exactly those files. The Wine DLL override (e.g. `dxgi`) is contributed automatically while the tool is enabled.
+ReShade and OptiScaler cannot both own the same file. If both request `dxgi.dll`, use automatic setup or choose different proxies supported by the game. Apply saves replaced files and rolls back failed changes. `modde tool revert reshade` restores those originals and removes only files modde added. If a managed file changed outside modde, save your edits elsewhere and restore the managed version before retrying. Older path-only records cannot authorize deletion. A standalone Wine DLL override (e.g. `dxgi`) stays active while the tool is enabled.
 
 ```bash
 modde tool enable reshade --game cyberpunk2077
@@ -219,7 +296,30 @@ modde tool apply reshade --game cyberpunk2077
 modde tool revert reshade --game cyberpunk2077
 ```
 
-During apply, an internal read-only comparison identifies missing, changed, and matching files without writing anything; apply writes only what needs updating, so reapplying after a preset edit only rewrites changed files.
+Use `modde tool apply reshade --game cyberpunk2077 --dry-run` to preview missing inputs and changed files.
+
+## Graphics presets
+
+A version 1 TOML preset enables the listed tools and overrides their current settings. Select releases first. For example, save this as `graphics.toml` to use your configured ReShade source with MangoHud:
+
+```toml
+version = 1
+
+[tools.reshade]
+architecture = "64"
+dll_name = "dxgi.dll"
+
+[tools.mangohud]
+position = "bottom-right"
+```
+
+```bash
+modde tool preset --game cyberpunk2077 --apply graphics.toml --dry-run
+modde tool preset --game cyberpunk2077 --apply graphics.toml
+modde tool preset --game cyberpunk2077 --revert
+```
+
+Only one preset can be active per installation. Revert it before changing a participating tool or applying another preset. Revert restores the previous settings, generated configs and managed files without the TOML file or original downloads. It leaves other tools alone.
 
 ---
 
@@ -240,11 +340,15 @@ Choose the source of OptiScaler files with `source_mode`:
 | `goverlay_fgmod` | GOverlay fgmod directory | An existing local `~/.local/share/goverlay/fgmod` install (the default) |
 | `local_dir` | Local OptiScaler directory | A folder you point at with `local_source_dir`, containing `OptiScaler.dll` |
 
+Choosing a source or pinning a release in the CLI or **Tools** stops automatic OptiScaler updates for that installation. Changing hardware tuning alone keeps automatic updates enabled.
+
+Set `hardware_tuning` to `manual` to keep your FSR4 variant and FP8 emulation settings across automatic release updates.
+
 When `source_mode = goverlay_builds`, a `goverlay_channel` setting selects `edge` (bleeding-edge), `stable`, `master`, or `any`. Bleeding-edge FSR 4.0.2-capable builds are typically distributed through the GOverlay builds feed rather than official OptiScaler releases.
 
 ### Releases: list and install
 
-Only OptiScaler supports releases (`supports_releases() == true`). `modde tool releases optiscaler` combines official and GOverlay releases and lists installable `.zip`/`.7z` assets. `install-release` downloads and extracts the chosen asset into modde's per-tag cache, then saves the selection to the tool config:
+`modde tool releases optiscaler` merges official and GOverlay releases and lists installable `.zip`/`.7z` assets. `install-release` downloads and extracts the chosen asset into modde's per-tag cache, then records the selection back into the tool config:
 
 ```bash
 modde tool releases optiscaler --game stellar-blade
@@ -339,7 +443,7 @@ Before apply, OptiScaler scans the executable directory and classifies the insta
 OptiScaler install: unmanaged; version v0.9.1; proxy dxgi.dll
 ```
 
-For an *unmanaged*, *partially managed*, or *conflicted* install, apply first backs up recognised files with a JSON manifest so you can recover the previous state. If you adopt a working install instead of reinstalling, modde records its files as managed.
+If an existing install is *unmanaged*, *partially managed*, or *conflicted*, apply first backs up the recognised files with a JSON manifest. Revert managed tools before restoring a backup that overlaps their paths. To adopt a working install, modde needs one proxy and `OptiScaler.ini`. Reverting adoption leaves the original files in place.
 
 ### fgmod restore
 

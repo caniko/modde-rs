@@ -73,6 +73,30 @@ fn directory_mod_from_xml_uses_marker_id() {
 }
 
 #[test]
+fn directory_mod_from_xml_rejects_invalid_id_before_staging() {
+    let tmp = tempfile::tempdir().unwrap();
+    let extracted = tmp.path().join("extracted");
+    let store = tmp.path().join("store/bannerlord_mod");
+    let marker = extracted.join("SubModule.xml");
+    let xml = br#"<Module><Id value="Group/Module"/></Module>"#;
+    touch(&marker, xml);
+
+    let mut plan = plan(InstallMethod::DirectoryModFromXml {
+        marker: PathBuf::from("SubModule.xml"),
+        id_attr: "Id.value".into(),
+        fallback_name: Some("ValidFallback".into()),
+    });
+    let error = modde_core::installer::execute(&mut plan, &extracted, &store).unwrap_err();
+    assert!(matches!(
+        error,
+        modde_core::installer::InstallerError::Io(error)
+            if error.kind() == std::io::ErrorKind::InvalidInput
+    ));
+    assert!(!store.exists());
+    assert_eq!(std::fs::read(marker).unwrap(), xml);
+}
+
+#[test]
 fn multi_root_overlay_preserves_selected_roots() {
     let tmp = tempfile::tempdir().unwrap();
     let extracted = tmp.path().join("extracted");
@@ -183,12 +207,43 @@ fn fomod_with_a_config_stages_only_the_selected_files() {
             .iter()
             .any(|f| f.origin_rel_path == "core/base.esp")
     );
+    assert!(
+        plan.staged_files
+            .iter()
+            .any(|f| { f.rel_path == "shared/a.ini" && f.origin_rel_path == "shared/a.ini" })
+    );
 
     let mut broken = fomod_plan_with_config("not = [toml");
     let err =
         modde_core::installer::execute(&mut broken, &extracted, &tmp.path().join("store/broken"))
             .unwrap_err();
     assert!(err.to_string().contains("invalid config TOML"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn fomod_checks_all_destination_components_before_staging() {
+    use modde_core::installer::InstallerError;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let extracted = tmp.path().join("extracted");
+    let store = tmp.path().join("store");
+    touch(
+        &extracted.join("fomod/ModuleConfig.xml"),
+        MODULE_CONFIG.as_bytes(),
+    );
+    touch(&extracted.join("core/base.esp"), b"base plugin");
+    touch(&extracted.join("shared/a.ini"), b"default config");
+    std::fs::create_dir(&store).unwrap();
+    std::os::unix::fs::symlink(tmp.path().join("unused"), store.join("shared")).unwrap();
+    let config = fomod_oxide::ModuleConfig::parse(MODULE_CONFIG).unwrap();
+    let decl = fomod_oxide::DeclarativeConfig::from_defaults(MODULE_CONFIG, "Fixture Mod", &config);
+    let mut plan = fomod_plan_with_config(&toml::to_string(&decl).unwrap());
+
+    let error = modde_core::installer::execute(&mut plan, &extracted, &store).unwrap_err();
+    assert!(matches!(error, InstallerError::FomodError(_)));
+    assert!(!store.join("base.esp").exists());
+    assert!(extracted.join("core/base.esp").is_file());
 }
 
 fn fomod_plan_with_config(config: &str) -> InstallPlan {
@@ -204,6 +259,7 @@ fn bain_stages_selected_options_and_rejects_missing_ones() {
     let extracted = tmp.path().join("extracted");
     touch(&extracted.join("00 Core/core.esp"), b"core");
     touch(&extracted.join("10 Option/option.esp"), b"option");
+    touch(&extracted.join("10 Option/core.esp"), b"override");
     touch(&extracted.join("20 Unused/unused.esp"), b"unused");
 
     let store = tmp.path().join("store/bain_mod");
@@ -214,6 +270,10 @@ fn bain_stages_selected_options_and_rejects_missing_ones() {
     assert_eq!(files.len(), 2);
     assert!(store.join("core.esp").exists() && store.join("option.esp").exists());
     assert!(!store.join("unused.esp").exists());
+    assert_eq!(std::fs::read(store.join("core.esp")).unwrap(), b"override");
+    assert!(files.iter().any(|f| {
+        f.rel_path == "core.esp" && f.origin_rel_path == "10 Option/core.esp" && f.size == 8
+    }));
 
     let mut missing = plan(InstallMethod::Bain {
         selected_subdirs: vec!["99 Missing".into()],
@@ -241,6 +301,9 @@ fn redmod_and_user_config_overlays_stage_into_their_layouts() {
             .exists()
     );
     assert!(redmod_store.join("mods/CoolMod/info.json").exists());
+    assert!(redmod.staged_files.iter().any(|f| {
+        f.rel_path == "mods/CoolMod/archives/a.archive" && f.origin_rel_path == "archives/a.archive"
+    }));
 
     let config_src = tmp.path().join("config");
     touch(&config_src.join("Engine.ini"), b"[Core]");

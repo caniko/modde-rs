@@ -378,12 +378,14 @@ pub(super) fn restore_deployed_dlls(
     if !source_dir.is_dir() {
         return Ok(());
     }
+    let reserved = modde_games::tools::graphics::reserved_paths(install, &destination)?;
     for entry in std::fs::read_dir(source_dir)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !modde_games::tools::optiscaler::FGMOD_DELETED_DLLS
-            .iter()
-            .any(|dll| name.eq_ignore_ascii_case(dll))
+        if reserved.contains(&name.to_ascii_lowercase())
+            || !modde_games::tools::optiscaler::FGMOD_DELETED_DLLS
+                .iter()
+                .any(|dll| name.eq_ignore_ascii_case(dll))
         {
             continue;
         }

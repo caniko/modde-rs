@@ -1,17 +1,18 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use super::files::lock_file_at;
-use super::validation::validate_relative_path;
-use super::{LockProfile, PatcherStageLock, ToolOutputLock, WabbajackManifestLock};
+use super::files::{local_artifact, lock_file_at, missing_artifact};
+use super::validation::{validate_path_component, validate_relative_path};
+use super::{PatcherStageLock, ToolOutputLock, WabbajackManifestLock};
 use crate::db::ModdeDb;
 use crate::error::{CoreError, Result};
+use crate::hash;
 use crate::profile::{Profile, ProfileSource};
 use crate::resolver::GameId;
-use crate::{hash, paths};
 
 pub(in crate::lockfile) async fn lock_patchers(
     db: &ModdeDb,
     profile: &Profile,
+    data_dir: &Path,
 ) -> Result<Vec<PatcherStageLock>> {
     let profile_id = profile.id.ok_or_else(|| {
         CoreError::Validation(format!("profile '{}' is not persisted", profile.name).into())
@@ -22,28 +23,18 @@ pub(in crate::lockfile) async fn lock_patchers(
         let output_rows = db
             .list_patcher_stage_outputs(profile_id, &stage.name)
             .await?;
-        let root = stage_generated_dir(
-            &LockProfile {
-                name: profile.name.clone(),
-                game_id: profile.game_id.to_string(),
-                source: profile.source.clone(),
-                load_order_lock: profile.load_order_lock.clone(),
-                mod_order: Vec::new(),
-            },
-            &stage.name,
-        );
+        validate_path_component(profile.game_id.as_str(), "game id")?;
+        validate_path_component(&profile.name, "profile name")?;
+        validate_path_component(&stage.name, "patcher stage name")?;
+        let root = stage_generated_dir(profile.game_id.as_str(), &profile.name, &stage.name);
         let mut outputs = Vec::with_capacity(output_rows.len());
         for row in output_rows {
             validate_relative_path(&row.rel_path)?;
-            outputs.push(
-                lock_file_at(
-                    &root.join(&row.rel_path),
-                    &row.rel_path,
-                    &row.rel_path,
-                    None,
-                )
-                .await?,
-            );
+            let relative = root.join(&row.rel_path);
+            let path = local_artifact(data_dir, &relative)
+                .await?
+                .ok_or_else(|| missing_artifact(&data_dir.join(relative)))?;
+            outputs.push(lock_file_at(&path, &row.rel_path, &row.rel_path, None).await?);
         }
         locked.push(PatcherStageLock {
             name: stage.name,
@@ -61,18 +52,17 @@ pub(in crate::lockfile) async fn lock_patchers(
 pub(in crate::lockfile) async fn lock_tool_outputs(
     db: &ModdeDb,
     game_id: &GameId,
+    data_dir: &Path,
 ) -> Result<Vec<ToolOutputLock>> {
     let rows = db.load_all_applied_file_rows(game_id).await?;
     let mut outputs = Vec::with_capacity(rows.len());
     for row in rows {
         validate_relative_path(&row.rel_path)?;
-        let file = lock_file_at(
-            &paths::store_dir().join("__overwrite__").join(&row.rel_path),
-            &row.rel_path,
-            &row.rel_path,
-            None,
-        )
-        .await?;
+        let relative = Path::new("store").join("__overwrite__").join(&row.rel_path);
+        let path = local_artifact(data_dir, &relative)
+            .await?
+            .ok_or_else(|| missing_artifact(&data_dir.join(relative)))?;
+        let file = lock_file_at(&path, &row.rel_path, &row.rel_path, None).await?;
         outputs.push(ToolOutputLock {
             tool_id: row.tool_id,
             rel_path: row.rel_path,
@@ -84,12 +74,14 @@ pub(in crate::lockfile) async fn lock_tool_outputs(
 
 pub(in crate::lockfile) async fn lock_wabbajack_manifest(
     source: &ProfileSource,
+    data_dir: &Path,
 ) -> Result<Option<WabbajackManifestLock>> {
     let ProfileSource::Wabbajack { manifest_hash } = source else {
         return Ok(None);
     };
-    let cached = paths::wabbajack_cache_path(manifest_hash);
-    if cached.exists() {
+    validate_path_component(manifest_hash, "Wabbajack manifest hash")?;
+    let relative = Path::new("wabbajack_cache").join(format!("{manifest_hash}.wabbajack"));
+    if let Some(cached) = local_artifact(data_dir, &relative).await? {
         Ok(Some(WabbajackManifestLock {
             manifest_hash: manifest_hash.clone(),
             cached_path: Some(cached.display().to_string()),
@@ -104,9 +96,13 @@ pub(in crate::lockfile) async fn lock_wabbajack_manifest(
     }
 }
 
-pub(in crate::lockfile) fn stage_generated_dir(profile: &LockProfile, stage_name: &str) -> PathBuf {
-    paths::generated_dir()
-        .join(&profile.game_id)
-        .join(&profile.name)
+pub(in crate::lockfile) fn stage_generated_dir(
+    game_id: &str,
+    profile: &str,
+    stage_name: &str,
+) -> PathBuf {
+    Path::new("generated")
+        .join(game_id)
+        .join(profile)
         .join(stage_name)
 }

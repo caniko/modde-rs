@@ -5,11 +5,14 @@
 //! `Unknown` on non-Linux or when detection fails.
 
 /// Identified GPU architecture relevant to `OptiScaler` FSR4 variant selection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum GpuArch {
     /// AMD RDNA 3 (RX 7000 series). FSR4 via INT8 model.
+    #[serde(rename = "rdna3")]
     RDNA3,
     /// AMD RDNA 4 (RX 9000 series). FSR4 via native FP8 model.
+    #[serde(rename = "rdna4")]
     RDNA4,
     /// AMD pre-RDNA3 (RX 6000 or older). No FSR4 support.
     AmdLegacy,

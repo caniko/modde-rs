@@ -3,6 +3,8 @@ mod common;
 use std::io::Write;
 
 use common::Fixture;
+use modde_core::{GameId, manifest::wabbajack::read_wabbajack_package};
+use modde_sources::wabbajack::update::candidate_staging_path;
 use serde_json::Value;
 use xxhash_rust::xxh64::xxh64;
 
@@ -379,9 +381,6 @@ fn assess_reports_every_blocker_and_fails() {
     std::fs::create_dir_all(game_dir.join("Data")).unwrap();
     std::fs::write(game_dir.join("Data/Skyrim.esm"), b"esm").unwrap();
     std::fs::write(game_dir.join("Data/Update.esm"), b"changed").unwrap();
-    // Leftover staging without the resumable layout is adopted, not wiped.
-    std::fs::create_dir_all(fx.data_dir().join("staging/AssessTest/mods")).unwrap();
-
     let manifest = assess_manifest(
         &fx,
         vec![
@@ -406,6 +405,23 @@ fn assess_reports_every_blocker_and_fails() {
             game_file(4, "Data/Missing.esm"),
         ],
     );
+    let (metadata, _, package) = read_wabbajack_package(&manifest).unwrap();
+    let game_id = GameId::from(
+        modde_games::normalize_wabbajack_game(&metadata.game)
+            .unwrap_or(&metadata.game)
+            .to_ascii_lowercase(),
+    );
+    // Adoption applies to the exact package candidate, not the legacy profile path.
+    let candidate = candidate_staging_path(
+        &fx.data_dir().join("staging"),
+        &game_id,
+        &metadata.name,
+        &package,
+    )
+    .unwrap();
+    let leftover = candidate.join("mods/existing.txt");
+    std::fs::create_dir_all(leftover.parent().unwrap()).unwrap();
+    std::fs::write(&leftover, b"existing staging").unwrap();
     let manifest = manifest.to_str().unwrap();
     let game_dir = game_dir.to_str().unwrap();
 
@@ -435,6 +451,8 @@ fn assess_reports_every_blocker_and_fails() {
     ] {
         assert!(stdout.contains(expected), "missing {expected:?}:\n{stdout}");
     }
+    assert!(stdout.contains(candidate.to_str().unwrap()), "{stdout}");
+    assert_eq!(std::fs::read(leftover).unwrap(), b"existing staging");
     assert!(String::from_utf8_lossy(&output.stderr).contains("assessment found blockers"));
 
     let json = fx

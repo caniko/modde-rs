@@ -36,7 +36,7 @@ pub struct PerformanceSample {
     pub gpu_load: Option<f64>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct PerformanceSummary {
     pub sample_count: usize,
     pub duration_seconds: Option<f64>,

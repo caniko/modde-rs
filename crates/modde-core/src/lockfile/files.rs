@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
 
 use super::LockedFile;
-use super::validation::validate_relative_path;
+use super::validation::{validate_path_component, validate_relative_path};
 use crate::error::{CoreError, Result};
 use crate::hash;
 use crate::installer::StagedFile;
-use crate::paths;
 
 pub(in crate::lockfile) fn group_installed_files(
     files: Vec<(String, StagedFile)>,
@@ -18,13 +18,60 @@ pub(in crate::lockfile) fn group_installed_files(
     grouped
 }
 
+/// Resolve an artifact under a configured data directory without following
+/// symlinks in artifact paths. Only absence is recoverable on import.
+pub(in crate::lockfile) async fn local_artifact(
+    data_dir: &Path,
+    relative: &Path,
+) -> Result<Option<PathBuf>> {
+    let mut path = data_dir.to_path_buf();
+    let mut components = relative.components().peekable();
+    while let Some(component) = components.next() {
+        let Component::Normal(name) = component else {
+            return Err(CoreError::Validation(
+                format!("invalid lockfile artifact path: {}", relative.display()).into(),
+            ));
+        };
+        path.push(name);
+        let metadata = match tokio::fs::symlink_metadata(&path).await {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let expected_type = if components.peek().is_some() {
+            metadata.is_dir()
+        } else {
+            metadata.is_file()
+        };
+        if !expected_type {
+            return Err(CoreError::Validation(
+                format!(
+                    "expected a lockfile artifact without symlinks: {}",
+                    path.display()
+                )
+                .into(),
+            ));
+        }
+    }
+    Ok(Some(path))
+}
+
+pub(in crate::lockfile) fn missing_artifact(path: &Path) -> CoreError {
+    CoreError::Validation(format!("locked file missing: {}", path.display()).into())
+}
+
 pub(in crate::lockfile) async fn lock_store_file(
+    data_dir: &Path,
     mod_id: &str,
     file: &StagedFile,
 ) -> Result<LockedFile> {
+    validate_path_component(mod_id, "mod id")?;
     validate_relative_path(&file.rel_path)?;
     validate_relative_path(&file.origin_rel_path)?;
-    let path = paths::store_dir().join(mod_id).join(&file.rel_path);
+    let relative = Path::new("store").join(mod_id).join(&file.rel_path);
+    let path = local_artifact(data_dir, &relative)
+        .await?
+        .ok_or_else(|| missing_artifact(&data_dir.join(relative)))?;
     lock_file_at(
         &path,
         &file.rel_path,

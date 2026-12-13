@@ -16,7 +16,7 @@ pub fn fgmod_restore_commands(game_dir: &Path, staging_dir: &Path) -> Vec<(Strin
 /// Build fgmod DLL restore commands for a known executable directory.
 #[must_use]
 pub fn fgmod_restore_commands_for_executable_dir(
-    _game_dir: &Path,
+    game_dir: &Path,
     staging_dir: &Path,
     exe_dir: &Path,
 ) -> Vec<(String, String)> {
@@ -26,6 +26,10 @@ pub fn fgmod_restore_commands_for_executable_dir(
     if !mods_dir.exists() {
         return restore;
     }
+    let Ok(reserved) = crate::tools::graphics::reserved_paths(game_dir, exe_dir) else {
+        tracing::warn!("cannot verify graphics ownership, skipping fgmod restore");
+        return restore;
+    };
 
     for entry in std::fs::read_dir(&mods_dir).into_iter().flatten().flatten() {
         if !entry.file_type().is_ok_and(|t| t.is_dir()) {
@@ -43,9 +47,10 @@ pub fn fgmod_restore_commands_for_executable_dir(
             .flatten()
         {
             let dll_name = dll_entry.file_name().to_string_lossy().to_lowercase();
-            if FGMOD_DELETED_DLLS
-                .iter()
-                .any(|d| d.to_lowercase() == dll_name)
+            if !reserved.contains(&dll_name)
+                && FGMOD_DELETED_DLLS
+                    .iter()
+                    .any(|d| d.to_lowercase() == dll_name)
             {
                 let src = dll_entry.path();
                 let dest = exe_dir.join(&*dll_name);
