@@ -29,7 +29,7 @@ Each tool contributes one or more of the following at launch or deploy time:
 
 ## Command summary
 
-All tool commands take `--game <game_id>`. They share the same verbs, but a verb only acts on tools that implement it.
+Use `--game <game_id>` to select one game. For `modde tool graphics`, use `--all` instead to check every installation with an exact game or store ID. Available commands vary by tool.
 
 ```bash
 # Discovery
@@ -47,9 +47,11 @@ modde tool settings <tool_id> --game skyrim-se
 modde tool apply  <tool_id> --game skyrim-se
 modde tool revert <tool_id> --game skyrim-se
 
-# Release-backed tools (OptiScaler)
+# OptiScaler profiles and sources
 modde tool profiles optiscaler --game skyrim-se
 modde tool sources  optiscaler --game skyrim-se
+
+# Releases (ReShade and OptiScaler)
 modde tool releases <tool_id> --game skyrim-se
 modde tool install-release <tool_id> --game skyrim-se --tag <tag> --asset <asset>
 ```
