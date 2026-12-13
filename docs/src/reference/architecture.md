@@ -1,28 +1,24 @@
 # Architecture
 
-This is the system-design reference for modde — the durable "why" and "how" behind
-the pieces that make up the application. It is meant for contributors and for anyone
-who wants to understand a subsystem before changing it. Where a behaviour is settled
-and load-bearing, the rationale lives here so it does not have to be re-derived from
-the source each time.
+This reference explains how modde's subsystems work and why they work that way,
+so contributors can change them without re-deriving settled design decisions
+from the source.
 
-Implementation history lives in `git log`; this document records the design that the
-code currently encodes. When the two disagree, the source is the truth — please file
-a fix.
+This page describes the current design; `git log` records its history. If this
+page disagrees with the source, trust the source and file a fix.
 
 ## Crate map
 
-modde is a Cargo workspace. Five crates carry the weight, layered so that the lower
-crates know nothing about the higher ones.
+modde is a Cargo workspace with five main crates. Lower layers have no knowledge
+of higher layers.
 
 **`modde-core`** is the engine. It owns the persistent data model (the SQLite database
 and the XDG path layout), the load-order resolver, the collision engine, the VFS
 symlink farm, the installer pipeline, the save vault, the Wabbajack manifest model and
 its native install/extract path, hashing, and the content-addressed mod store.
-`modde-core` deliberately contains **no game-specific knowledge** — every place that
-would otherwise hard-code a game's quirks instead takes a trait object or a callback so
-the game layer can supply the behaviour. This is what keeps the core testable in
-isolation and lets new games land without touching it.
+`modde-core` contains **no game-specific knowledge**. The game layer supplies
+such behaviour through trait objects or callbacks, so the core can be tested
+in isolation and new games don't require core changes.
 
 **`modde-games`** is the game knowledge layer. It defines the `GamePlugin`,
 `ModScanner`, and `SaveTracker` traits, the central `GAME_REGISTRY`, launcher detection
@@ -44,11 +40,10 @@ wires user input to a core/games/sources call: `install`, `deploy`, `profile`, `
 parsing and human-readable reporting but very little logic of its own — the goal is that
 anything worth testing lives below the CLI.
 
-**`modde-ui`** is the egui desktop application (`modde-ui`, also reachable as
+**`modde-ui`** is the Iced desktop application (`modde-ui`, also reachable as
 `modde gui`). It renders the mod list, load order, conflict views, the Nexus browse
 panel, the Executables view, and the install wizard against the same core APIs the CLI
-uses. UI and CLI are two front-ends over one engine; shared flows (deploy, install) are
-factored into the core rather than duplicated.
+uses. Both front-ends share the core's deploy and install flows.
 
 ```text
         ┌────────────┐      ┌────────────┐
@@ -73,11 +68,12 @@ factored into the core rather than duplicated.
 ### The SQLite database
 
 modde's persistent state is a single SQLite database at `<modde_data>/modde.db`, opened
-in WAL mode with foreign keys enforced. Schema evolution is handled by an idempotent
-migration ladder keyed off SQLite's `user_version` pragma — each step runs only if the
-stored version is below it, and additive column changes go through an
-`add_column_if_missing` guard so re-running a migration is always safe. **The current
-schema version is 10.**
+in WAL mode with foreign keys enforced. Idempotent migrations use SQLite's
+`user_version` pragma: each step runs only if `user_version` is below that
+step's version.
+`add_column_if_missing` guards column additions so migrations can safely rerun.
+See `CURRENT_SCHEMA_VERSION` in `crates/modde-core/src/db/migrate/mod.rs` for
+the current schema version.
 
 The key tables:
 
@@ -99,7 +95,7 @@ The key tables:
 | `executable_configs` | MO2-style named launch targets: path, args, working dir, environment, Wine DLL overrides, and the configurable output (overwrite) mod. |
 | `tool_setting_nodes` / `tool_setting_edges` | A DAG of tool-setting history (schema V10): `game_tools` stays the current state, and every mutation also appends a node plus an edge from the previous current node, so restores can branch. |
 
-Two design choices are worth calling out because they recur:
+Two design choices recur:
 
 - **TOML/JSON-encoded columns.** Structured values that the database does not need to
   query on — `InstallMethod`, the load-order lock, FOMOD config, tool settings — are
@@ -114,12 +110,11 @@ Two design choices are worth calling out because they recur:
 
 ### XDG path layout
 
-`modde-core::paths` is the single source of truth for where things live. It is
-platform-aware (honouring `XDG_DATA_HOME` / `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` on
-Linux, with the equivalent `dirs` fallbacks on macOS and Windows) and supports a data-dir
-override — either via `--data-dir` / `MODDE_DATA_DIR`, or via an active instance recorded
-in the instance registry — so portable and multi-instance setups work without touching
-the rest of the code.
+`modde-core::paths` is the single source of truth for the path layout. It honours `XDG_DATA_HOME` /
+`XDG_CONFIG_HOME` / `XDG_CACHE_HOME` on Linux and uses the equivalent `dirs`
+fallbacks on macOS and Windows. Portable and multi-instance setups can override
+the data directory with `--data-dir` / `MODDE_DATA_DIR` or an active instance
+recorded in the registry, without changes elsewhere in the code.
 
 ```text
 <data_dir>/modde/                      e.g. ~/.local/share/modde/
@@ -166,9 +161,8 @@ pub struct GameRegistration {
 }
 ```
 
-The `GamePlugin` trait is the behavioural contract. It is deliberately wide but almost
-entirely default-implemented, so a new game overrides only what is genuinely
-game-specific. The salient methods:
+The wide `GamePlugin` trait provides defaults for nearly every method, so new
+games override only game-specific behaviour. Key methods:
 
 - **Install layout.** `mod_directory` / `mod_root` (where mods deploy), `executable_dir`
   (where proxy DLLs live), `deploy` / `deploy_to_install` / `post_deploy`.
@@ -225,8 +219,8 @@ limits.
 
 ## Detection
 
-Detection answers "where is this game installed?" without asking the user. It scans the
-two launchers modde understands and caches the result.
+Detection finds installations without user input by scanning both supported
+launchers and caching the results.
 
 **Steam.** modde reads `steamapps/libraryfolders.vdf` to enumerate every library root
 (Steam supports libraries spread across drives), and the platform-specific default
@@ -246,9 +240,9 @@ against each game's known `steam_dir`. Each match records its `LauncherSource` s
 front-ends can both display provenance and launch the game (Steam via a
 `steam://rungameid/<id>` URI, Heroic via `heroic --no-gui --launch <id>`).
 
-Results flow through a process-wide detection cache so the UI can resolve many games
-without rescanning every launcher per game. `find_game_install` consults a settings
-override first, then the cache, before falling back to a fresh scan.
+A process-wide cache lets the UI resolve many games without rescanning each
+launcher for each game. `find_game_install` checks the settings override first,
+then the cache, then scans again if needed.
 
 ## VFS symlink farm
 
@@ -260,8 +254,7 @@ copied; toggling a mod or reordering load order is cheap.
 The farm uses a **typestate** to make misuse a compile error. `SymlinkFarm<S>` carries a
 zero-sized `PhantomData<S>` marker that is `Built` after construction and `Materialized`
 after it is written to disk. `build()` returns a `Built` farm; `materialize()` consumes
-it and returns a `Materialized` farm; only a `Materialized` farm exposes `deploy_to()`.
-You cannot deploy a farm you have not materialized, and the compiler enforces it.
+it and returns a `Materialized` farm. Only a `Materialized` farm exposes `deploy_to()`.
 
 ```text
 build()  ──►  SymlinkFarm<Built>
@@ -287,11 +280,13 @@ recreates the target tree and replaces any pre-existing file at each destination
 linking. The store is the single source of truth for bytes; the farm is a cheap,
 disposable view of it.
 
-**Atomic rollback.** Before a risky redeploy, the previous staging tree is kept as
-`staging.bak`. `rollback()` performs a rename-based swap: the current `staging` is moved
-aside to `staging.old`, `staging.bak` is renamed into place as `staging`, and the old
-tree is removed. Renames within a directory are atomic on POSIX filesystems, so a profile
-is never left with a half-built staging tree.
+**Staging rollback.** If you separately preserve a prior staging tree as
+`staging.bak`, `rollback()` performs a staging-only restore that consumes
+`staging.bak`: the current `staging` is moved aside to `staging.old`,
+`staging.bak` is renamed into place as `staging`, and `staging.old` is removed.
+It does not re-project files into the game directory and is not an atomic
+deployment restore (re-running `modde deploy` on a store-backed profile rebuilds
+`staging` from the current profile state).
 
 ## Load-order resolver
 
@@ -299,9 +294,9 @@ The resolver turns a profile's mod list plus its `LoadOrderRule`s into a single
 deterministic order. It is a **stable Kahn topological sort** with input-position
 tiebreaking.
 
-The mod and game identifiers it works with — `ModId` and `GameId` — are
-`#[repr(transparent)]` newtypes over `String`, generated by a macro. They are zero-cost
-at runtime but make it a type error to pass a mod ID where a game ID is expected.
+A macro generates `ModId` and `GameId` as `#[repr(transparent)]` newtypes over
+`String`. Passing a `ModId` where a `GameId` is expected is a compile-time type
+error, at no runtime cost.
 
 **Rule types.** Three rules constrain the order:
 
@@ -479,9 +474,9 @@ the [Wabbajack guide](../guides/wabbajack.md) for the operator-facing view.
 
 ## Mod scanner subsystem
 
-The scanner answers the inverse of installation: given a game directory (and optionally a
-Wabbajack manifest), *what mods are already installed?* This is what lets a profile with
-files on disk but no database rows be reconstructed.
+The scanner detects installed mods from a game directory and, optionally, a
+Wabbajack manifest. Those results let a profile be reconstructed when its files
+remain on disk but its database rows are missing.
 
 **The `ModScanner` trait.** Each game implements `ModScanner`: `scan_directories` lists
 the install-relative directories to inspect, and `scan_filesystem` returns
@@ -524,9 +519,8 @@ by the manifest, so a `nexus_*` row already deploys those files) and "genuine ad
 
 ## Release, packaging, and tooling decisions
 
-These are the enduring choices about how modde is built, released, and distributed. They
-are recorded here so a contributor knows *why* something is the way it is before changing
-it.
+Check these build, release, and distribution decisions before changing the
+tooling they govern.
 
 **Releases go through `simit`.** `cargo xtask release {patch|minor|major|prerelease}`
 delegates to `simit release` from the devShell. `simit` standardizes the semver bump,
@@ -537,12 +531,15 @@ release workflow triggers on `[0-9]*`. The literal `## [Unreleased]` heading in
 versions are cut whenever they make sense per SemVer — there is no 1.0 milestone and no
 "save up breaking changes" policy.
 
-**The release workflow is generated by `simit init release`.** It runs on the trusted
-Forgejo Nix runner, uses the runner's preinstalled Nix instead of installing Nix in the
-job, and can be manually dispatched with an existing tag through the `version` input. Tag
-validation fetches and verifies the requested tag, checks release metadata from that tag's
-tree, then builds from the verified tag commit before creating the Codeberg release and
-uploading every file under `release/`.
+**The GitHub Actions workflows are generated by `simit`.** `.github/workflows/ci.yaml`,
+`nix-builds.yaml`, `pages.yaml`, `prebuild.yaml`, and `release.yml` carry Simit generation headers and
+are checked for drift (`ci=drift`). The release workflow triggers on bare semver tags
+(`[0-9]*`) and supports manual `workflow_dispatch` with `tag` and `channels` inputs
+(for example `channels: winget,chocolatey`) to republish selected downstream channels for
+an existing tag. Tag validation fetches and verifies the signed tag against
+`keys/maintainers.gpg`, checks release metadata from that tag's tree, then builds from
+the verified tag commit before creating the GitHub release and uploading the release
+assets.
 
 **xtask is a thin per-project binary over a shared library.** Reusable build-tooling logic
 lives in `harbor-xtask` (in harbor-rs); modde ships a thin `modde-xtask` binary, invoked as
@@ -554,15 +551,13 @@ the COPR vendor tarball, the docs bindings, the Nix package names
 layouts. The RPM spec `Version:` rewrite happens in CI against the tagged tree, not
 committed back to trunk.
 
-**CI and the flake stay bespoke.** modde does not run `simit init-ci --check` or
-`simit init-flake --check`. The non-release Forgejo workflows and `flake.nix` are
-hand-maintained because they model things the generic generators do not: the `.#flatpak-manifest`,
-`.#appimage-*`, `.#modde-windows`, and `.#docs` builds; the Attic closure push; the
-coverage gate (`cargo xtask coverage --ci`); cross-compilation (Windows, aarch64-linux,
-macOS aarch64 via osxcross); the Rust-generated website and mdBook docs outputs; and the
-self-hosted `atlas` runner. Running those checks would flag all of that intentional
-customization as drift. This is revisited only if simit becomes configurable enough to
-express those jobs, or harbor-rs publishes a helper that preserves them.
+**Workflow generation vs. `flake.nix`.** GitHub Actions CI, Nix build, Pages, prebuild, and
+release workflows are managed by `simit` with CI/release drift checks (`.github/workflows/pages.yaml`
+handles GitHub Pages deployment for the Plinth website and mdBook docs). `flake.nix` is
+driven by `harbor-rs` and models project-specific outputs (`.#flatpak-manifest`,
+`.#appimage-*`, `.#modde-windows`, `.#docs`, `.#site`, and cross-compilation). Local
+coverage (`cargo xtask coverage --ci`) and local `cargo deny check` complement the
+GitHub Actions workspace test and release-tag `cargo deny` gates.
 
 **Home-Manager `tools` contract.** The `programs.modde.profiles.<name>.tools` option is
 `attrsOf toolSubmodule` with `enable`, free-form `settings`, a reserved `release`, and
@@ -581,17 +576,17 @@ releases are eager Nix fetches with pinned hashes — activation must never call
 **Flatpak app ID is `com.tartanoglu.modde`.** The reverse-DNS of `tartanoglu.com`, a domain
 owned by the project author. Flathub reserves provider-owned prefixes, and a
 maintainer-owned domain keeps the application identity portable across forges (a
-Codeberg-namespace ID would tie identity to the forge host). It is encoded in
+forge-namespace ID would tie identity to one forge host). It is encoded in
 `dist/com.tartanoglu.modde.metainfo.xml`, `dist/modde-ui.desktop`, and the Flatpak manifest
 output in `flake.nix`.
 
 **Distribution channels.** A single release fans out from the
-`.forgejo/workflows/release.yml` run to every supported platform and channel:
-direct Codeberg release archives for Linux (x86_64, aarch64), macOS (aarch64),
+`.github/workflows/release.yml` run to supported platforms and channels:
+GitHub release archives for Linux (x86_64, aarch64), macOS (aarch64),
 and Windows (x86_64); Linux packages via the AUR, Fedora COPR, a signed
 apt repository, Flatpak, and AppImage; macOS via a Homebrew tap; Windows via winget,
-Scoop, and Chocolatey; the CLI crate to crates.io; and the Nix flake plus
-home-manager module. The authoritative per-channel commands live in the
+Scoop, and Chocolatey; and the Nix flake plus home-manager module (`release.yml`
+does not publish to crates.io). The authoritative per-channel status and commands live in the
 [installation guide](../getting-started/installation.md).
 
 ## See also

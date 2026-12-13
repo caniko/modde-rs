@@ -1,14 +1,13 @@
 # Installation
 
-modde is Linux-first today. The live user-facing paths are the Nix flake, the
-Home-Manager module, source builds from the Nix development shell, and the Attic
-binary cache used by release/CI infrastructure. macOS and Windows builds exist
-as experimental CI outputs, and additional package-manager channels are wired or
-staged, but they are not the recommended live install path until this page marks
-them live.
+modde supports Linux first. The live paths are the Nix flake, the Home-Manager
+module, source builds in the Nix development shell, and the Attic binary cache
+used by release/CI infrastructure. macOS and Windows builds are experimental CI
+outputs. Other package-manager channels are wired or staged; use the live paths
+until this page marks those channels live.
 
-Use this table as channel status, not as a promise that every listed package is
-already published:
+This table shows channel status; a listing does not guarantee that the package
+has been published:
 
 | Platform | Native packages | Also available |
 | -------- | --------------- | -------------- |
@@ -17,15 +16,15 @@ already published:
 | **Windows** | Experimental staged outputs | winget, Scoop, Chocolatey, and zip are not generally published yet |
 
 When a binary package is published it includes both `modde` and `modde-ui`;
-`cargo install modde` builds the CLI only. After installing, jump to the
-[Quick start](quick-start.md).
+`modde` is not yet published on crates.io, so Cargo users should use
+[Build from source](#build-from-source) until it is published. After installing,
+jump to the [Quick start](quick-start.md).
 
 ## Linux
 
-Linux releases are gated by package family rather than by every downstream
-distribution name. A channel is published only after its artifact exists and its
-release smoke check passes. At the moment, Nix/Home Manager is live; the other
-package families below are staged release wiring.
+Linux release gates apply to package families, not individual distributions.
+A channel publishes only after its artifact exists and its release smoke check
+passes. Nix/Home Manager is live; the other package families below are staged release wiring.
 
 | Family | Primary channel | Covered distributions |
 | ------ | --------------- | --------------------- |
@@ -41,8 +40,8 @@ channel adds its own `arm64` or equivalent build.
 
 ### Arch Linux (AUR)
 
-Planned channel. Three packages are prepared for the AUR; once published, install one with your preferred helper
-(`yay`, `paru`, …):
+Planned channel. Once the three prepared AUR packages are published, install one
+with your preferred helper (`yay`, `paru`, …):
 
 ```bash
 yay -S modde-bin   # prebuilt from the signed release tarball (fastest)
@@ -69,23 +68,32 @@ builds are intended for the separate `caniko/modde-rs-testing` project.
 ### Debian / Ubuntu (apt)
 
 ```bash
-sudo install -d -m 0755 /etc/apt/keyrings
-curl -fsSL https://modde.rs/apt/key.gpg.asc | sudo gpg --dearmor -o /etc/apt/keyrings/modde.gpg
-echo "deb [signed-by=/etc/apt/keyrings/modde.gpg] https://modde.rs/apt/ stable main" \
-  | sudo tee /etc/apt/sources.list.d/modde.list
-sudo apt update
-sudo apt install modde
+(
+  tmp_dir="$(mktemp -d)" || exit 1
+  trap 'rm -rf "$tmp_dir"' EXIT
+  curl -fsSL -o "$tmp_dir/key.gpg.asc" https://apt.modde.tartanoglu.com/key.gpg.asc \
+    && gpg --dearmor -o "$tmp_dir/modde.gpg" "$tmp_dir/key.gpg.asc" \
+    && key_info="$(gpg --show-keys --with-colons "$tmp_dir/modde.gpg")" \
+    && fprs="$(printf '%s\n' "$key_info" | awk -F: '/^pub:/{p=1;next} /^sub:/{p=0} p && /^fpr:/{print $10}')" \
+    && test "$fprs" = "CCFE4A8461DF8778F5227684B6DB8F177A951E1B" \
+    && sudo install -d -m 0755 /etc/apt/keyrings \
+    && sudo install -m 0644 "$tmp_dir/modde.gpg" /etc/apt/keyrings/modde.gpg \
+    && printf '%s\n' "deb [signed-by=/etc/apt/keyrings/modde.gpg] https://apt.modde.tartanoglu.com/ stable main" \
+      | sudo tee /etc/apt/sources.list.d/modde.list >/dev/null
+) && sudo apt update && sudo apt install modde
 ```
 
-Planned channel. The repository is signed with a dedicated key (fingerprint
-`CCFE4A8461DF8778F5227684B6DB8F177A951E1B`), separate from the maintainer
-tag-signing key and the minisign release key. See
-[`SECURITY.md`](https://github.com/caniko/modde-rs/blob/trunk/SECURITY.md)
-for the signing-key policy and rotation procedure.
+Planned channel (`https://apt.modde.tartanoglu.com/` serves the signing key,
+but the stable package index is not published yet). The repository is signed
+with a dedicated key (fingerprint `CCFE4A8461DF8778F5227684B6DB8F177A951E1B`),
+separate from the maintainer tag-signing key and the minisign release key. See
+[`SECURITY.md`](https://github.com/caniko/modde-rs/blob/trunk/SECURITY.md) for
+the signing-key policy and rotation procedure.
 
-The apt public key is a required release input. If `dist/apt/key.gpg.asc` is not
-present in a release candidate, the apt channel stays blocked until the release
-maintainer exports and validates the dedicated repository key.
+Stable release preflight checks the GitHub Actions secrets and variables
+`MODDE_APT_REPO_SSH_KEY`, `MODDE_APT_REPO_GPG_KEY`,
+`MODDE_APT_REPO_GPG_KEY_ID`, `MODDE_APT_REPO_GPG_FINGERPRINT`, and
+`MODDE_APT_REPO_GPG_PUBLIC_KEY` before publishing the APT channel.
 
 ### Flatpak
 
@@ -96,8 +104,9 @@ flatpak install flathub com.tartanoglu.modde
 flatpak run com.tartanoglu.modde
 ```
 
-The Flatpak ships `modde-ui` (the GUI). For scripting with the `modde` CLI, use one
-of the other channels.
+The staged Flatpak manifest builds and installs both `modde` and `modde-ui`,
+with `flatpak run` defaulting to `modde-ui`. For host scripting with the
+`modde` CLI, a native install (Nix or source build) is recommended.
 
 ### AppImage
 
@@ -154,10 +163,8 @@ xattr -dr com.apple.quarantine modde modde-ui
 ./modde --help
 ```
 
-Subsequent runs work without further intervention. If you would prefer notarized
-binaries (Apple Developer ID, $99/yr),
-[open an issue](https://github.com/caniko/modde-rs/issues) to fund or contribute
-it.
+Later runs need no further steps. Notarized binaries require an Apple Developer
+ID ($99/yr) and are not currently funded.
 
 ## Windows
 
@@ -189,27 +196,28 @@ Each Windows package installs `modde.exe` and `modde-ui.exe` on your `PATH`.
 
 Experimental channel. Once a Windows zip is published, download
 `modde-<version>-x86_64-windows.zip` from the
-[releases page](https://github.com/caniko/modde-rs/releases) and extract it.
-The `.exe` artifacts are Authenticode-signed; verify the signature before running:
+[releases page](https://github.com/caniko/modde-rs/releases), verify the
+archive against the signed checksum manifest (see
+[Verifying releases](#verifying-releases)), and extract it. When the release
+workflow is configured with Authenticode signing credentials, the `.exe`
+artifacts are Authenticode-signed (otherwise the workflow emits a warning and
+publishes unsigned EXEs); on signed releases you can also check the Authenticode
+signatures:
 
 ```powershell
 Get-AuthenticodeSignature .\modde.exe
 Get-AuthenticodeSignature .\modde-ui.exe
 ```
 
-Both should report `Status : Valid`. On Linux you can verify the same files with
-`osslsigncode verify -in modde.exe`.
+On signed releases, both report `Status : Valid`. On Linux you can verify the
+same files with `osslsigncode verify -in modde.exe`.
 
 ## Cargo
 
-modde publishes its CLI crate to crates.io. This builds the `modde` binary from
-source (the GUI lives in a separate crate that is not published to crates.io):
+`modde` is not yet published to crates.io. To install with Cargo, follow
+[Build from source](#build-from-source) below.
 
-```bash
-cargo install modde
-```
-
-Because it compiles locally, you need a build environment:
+To compile locally, you need:
 
 - A **Rust 2024 edition** toolchain (recent stable `rustc` / `cargo`).
 - **SQLite** and **OpenSSL** development headers (`openssl-sys` will not build
@@ -235,8 +243,8 @@ nix develop . -c cargo build --release
 # Binaries at target/release/modde and target/release/modde-ui
 ```
 
-The Nix dev shell provides every system library and is the authoritative build and
-test environment:
+Use the Nix dev shell for authoritative build and test results. It provides
+every system library:
 
 ```bash
 nix develop . -c cargo test --workspace
@@ -249,8 +257,7 @@ libraries). Either use the dev shell or install the headers listed under
 
 ## Nix
 
-If you use Nix, modde is also a flake. This is not required and not "the" way to
-install it — but it is a reproducible option, and through the home-manager module it
+The Nix flake is an optional, reproducible install path. Its home-manager module
 lets you **declare your mod profiles as code**.
 
 ### Run or install
@@ -264,7 +271,7 @@ nix profile install github:caniko/modde-rs
 ```
 
 The Nix build wraps each binary with a CA-certificate bundle, so HTTPS downloads
-from Nexus and friends work with no extra configuration.
+from Nexus and other sources need no extra configuration.
 
 ### Flake input + home-manager module
 
@@ -301,10 +308,12 @@ Collections, and tool overlays — that deploy on activation:
 }
 ```
 
-modde waits for launcher-managed game installs; it does not install the base game
-itself. For every option, see the
-[Home-Manager module reference](../configuration/hm-module.md). You can also drop the
-package straight into a system or user closure:
+Install the base game through its launcher. modde waits for that install; it
+does not install the base game itself. Once the game is installed, set
+`gameDir`, switch `installMode` back to `"auto"` (or remove it), and rebuild.
+See the [Home-Manager module reference](../configuration/hm-module.md) for all
+options.
+You can also add the package directly to a system or user closure:
 
 ```nix
 environment.systemPackages = [ inputs.modde.packages.x86_64-linux.modde ];
@@ -324,45 +333,69 @@ workspace links against.
 
 ## Verifying releases
 
-Every release is built from a GPG-signed Git tag, and every artifact ships with a
-signed checksum manifest. Tarballs, AppImages, and source RPMs additionally ship
-Sigstore bundles and SLSA provenance.
+Every release is built from a GPG-signed Git tag, and `SHA256SUMS.txt` (signed
+with minisign) covers release archives, packages, and SBOMs. Published release
+archives and packages (`.tar.gz`, `.zip`, `.AppImage`, `.deb`, and `.src.rpm`)
+additionally ship Sigstore bundles and SLSA provenance (standalone `.exe`
+binaries are packaged inside the Windows archives rather than uploaded
+individually or listed in `SHA256SUMS.txt`).
 
 ### Step 1 — verify the signed checksum manifest
 
 Download the artifact plus `SHA256SUMS.txt` and `SHA256SUMS.txt.minisig` from the
-same release, then:
+same release, obtain the pinned public key `keys/minisign.pub` from a trusted
+checkout of this repository (or verify its contents against an independent,
+maintainer-controlled channel), verify the manifest signature first, and then
+check the single matching entry for your artifact. Set `ARTIFACT` to the exact
+filename you downloaded (for example `modde-<version>-x86_64-linux.tar.gz` on
+Linux or `modde-<version>-x86_64-windows.zip` on Windows):
 
 ```bash
-minisign -Vm SHA256SUMS.txt -p keys/minisign.pub
-sha256sum -c SHA256SUMS.txt --ignore-missing
+# Run in a POSIX shell (on Windows, use WSL or Git Bash with minisign installed)
+ARTIFACT="modde-<version>-x86_64-linux.tar.gz"
+# On Windows, set ARTIFACT="modde-<version>-x86_64-windows.zip"
+minisign -Vm SHA256SUMS.txt -p keys/minisign.pub \
+  && entry="$(awk -v f="$ARTIFACT" '$2 == f' SHA256SUMS.txt)" \
+  && test "$(printf '%s\n' "$entry" | wc -l)" -eq 1 \
+  && test -n "$entry" \
+  && printf '%s\n' "$entry" | sha256sum -c -
 ```
 
-The minisign public key is pinned at `keys/minisign.pub`. If it ever changes, treat
-the release as a **key-rotation event** and verify the new key from an independent,
-maintainer-controlled channel before trusting it.
+In native PowerShell on Windows (with `minisign` installed), verify the manifest
+with `minisign -Vm SHA256SUMS.txt -p keys/minisign.pub` first, then compare
+`(Get-FileHash -Algorithm SHA256 .\modde-<version>-x86_64-windows.zip).Hash.ToLower()`
+against the matching `modde-<version>-x86_64-windows.zip` line in
+`SHA256SUMS.txt`.
+
+The minisign public key is pinned at `keys/minisign.pub` in this repository.
+Treat any change as a **key-rotation event** and verify the new key through an
+independent, maintainer-controlled channel before trusting it.
 
 ### Step 2 — verify Sigstore signature and SLSA provenance
+
+For keyless GitHub Actions OIDC releases, pin both the OIDC issuer and the
+tagged release workflow identity (for key-backed fallback releases, pass
+`--key <verified-cosign.pub>` using an independently authenticated maintainer
+public key instead of the certificate flags — see `SECURITY.md`):
 
 ```bash
 cosign verify-blob \
   --bundle modde-<version>-x86_64-linux.tar.gz.cosign.bundle \
-  --certificate-identity-regexp '.*caniko/modde-rs.*' \
-  --certificate-oidc-issuer-regexp '.*' \
+  --certificate-identity "https://github.com/caniko/modde-rs/.github/workflows/release.yml@refs/tags/<version>" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   modde-<version>-x86_64-linux.tar.gz
 
 cosign verify-blob-attestation \
   --bundle modde-<version>-x86_64-linux.tar.gz.intoto.bundle \
   --type slsaprovenance1 \
-  --certificate-identity-regexp '.*caniko/modde-rs.*' \
-  --certificate-oidc-issuer-regexp '.*' \
+  --certificate-identity "https://github.com/caniko/modde-rs/.github/workflows/release.yml@refs/tags/<version>" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   modde-<version>-x86_64-linux.tar.gz
 ```
 
-The SLSA predicate records the source Git commit, the `flake.lock` digest, the
-release-workflow digest, and the Attic substituter trust root used for release
-builds. Each release also ships CycloneDX (`*.cdx.json`) and SPDX (`*.spdx.json`)
-SBOMs. See
+The SLSA predicate inside `.intoto.bundle` records the source Git commit, the
+`flake.lock` digest, and the release-workflow digest. Each release also ships
+CycloneDX (`*.cdx.json`) and SPDX (`*.spdx.json`) SBOMs. See
 [`SECURITY.md`](https://github.com/caniko/modde-rs/blob/trunk/SECURITY.md)
 for SBOM scanning and the full signing-key policy.
 
@@ -385,9 +418,9 @@ experimental-features = nix-command flakes
 
 ### Home-Manager module not recognized
 
-`error: The option 'programs.modde' does not exist` means the module was not
-imported. Confirm both halves are present and that `inputs` is threaded into the
-module (via `extraSpecialArgs`/`specialArgs`):
+`error: The option 'programs.modde' does not exist` means the module wasn't
+imported. Check both lines below and pass `inputs` to the module via
+`extraSpecialArgs`/`specialArgs`:
 
 ```nix
 inputs.modde.url = "github:caniko/modde-rs";

@@ -16,8 +16,10 @@ installation guide marks them live.
 
 ## What modde does
 
-- **Virtual filesystem deployment** — a symlink farm overlays mods without touching
-  the original game files, with atomic rollback. See [Deployment & VFS](./guides/deployment.md).
+- **Virtual filesystem deployment** — a symlink farm projects staged mods into the
+  game directory (back up existing target files before deploying, as colliding
+  paths can be overwritten; `modde rollback` restores a separately preserved
+  `staging.bak/` tree). See [Deployment & VFS](./guides/deployment.md).
 - **Wabbajack & Nexus** — install `.wabbajack` modlists and Nexus Collections, browse
   and search Nexus, and resolve downloads from many backends. See
   [Wabbajack modlists](./guides/wabbajack.md) and [Nexus Mods](./guides/nexus.md).
