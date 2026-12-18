@@ -284,6 +284,44 @@ jobs:
           git config --global --add url.https://github.com/.insteadOf ssh://git@github.com/
           git config --global --add url.https://github.com/.insteadOf git@github.com:
 
+      - name: Set up native release tools
+        run: |
+          set -euo pipefail
+          for tool in curl git jq sha256sum tar uname; do
+            command -v "$tool" >/dev/null || { echo "::error::Required release tool not found: $tool" >&2; exit 1; }
+          done
+          kernel="$(uname -s)"
+          arch="$(uname -m)"
+          case "$kernel/$arch" in
+            Linux/x86_64|Linux/amd64) arch=x86_64 ;;
+            Linux/aarch64|Linux/arm64) arch=aarch64 ;;
+            *) echo "::error::Unsupported release tool platform: $kernel/$arch" >&2; exit 1 ;;
+          esac
+          bin="$(mktemp -d "$RUNNER_TEMP/simit-release-tools.XXXXXXXX")"
+          trap 'rm -f -- "$bin/minisign.tar.gz" "$bin/cosign.download"' EXIT
+          download() {
+            curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --retry 3 \
+              --connect-timeout 10 --max-time 120 --max-filesize 200000000 -o "$2" "$1"
+          }
+          archive="$bin/minisign.tar.gz"
+          download 'https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz' "$archive"
+          printf '%s  %s\n' '9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73' "$archive" | sha256sum --check --strict
+          tar -xzf "$archive" --strip-components=2 -C "$bin" -- "minisign-linux/$arch/minisign"
+          case "$arch" in
+            x86_64) target=amd64; sha256=424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa ;;
+            aarch64) target=arm64; sha256=ade83b7aac62e131cacfe96d958948b2150cc9efec46a570a2649b8e27dedad2 ;;
+          esac
+          binary="$bin/cosign.download"
+          download "https://github.com/sigstore/cosign/releases/download/v3.1.4/cosign-linux-$target" "$binary"
+          printf '%s  %s\n' "$sha256" "$binary" | sha256sum --check --strict
+          chmod 0755 "$binary"
+          mv -- "$binary" "$bin/cosign"
+          export PATH="$bin:$PATH"
+          test "$(command -v minisign)" = "$bin/minisign" || { echo "::error::PATH did not resolve minisign to the verified $bin/minisign" >&2; exit 1; }
+          test "$(command -v cosign)" = "$bin/cosign" || { echo "::error::PATH did not resolve cosign to the verified $bin/cosign" >&2; exit 1; }
+          minisign -v
+          cosign version
+          printf '%s\n' "$bin" >> "$GITHUB_PATH"
       - name: Validate tag
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -390,15 +428,15 @@ jobs:
             printf 'Missing release credentials:%s\n' "$missing" >&2
             exit 1
           fi
-          test -s keys/minisign.pub
+          test -s 'keys/minisign.pub'
           umask 077
           minisign_key="$(mktemp)"; minisign_probe="$(mktemp)"; minisign_sig="${minisign_probe}.minisig"
           trap 'rm -f "$minisign_key" "$minisign_probe" "$minisign_sig"' EXIT
           printf '%s' "$MINISIGN_SECRET_KEY" > "$minisign_key"
           printf 'simit release credentials probe\n' > "$minisign_probe"
           printf '%s\n' "$MINISIGN_PASSWORD" | \
-            nix shell nixpkgs#minisign -c minisign -S -s "$minisign_key" -m "$minisign_probe" -x "$minisign_sig"
-          nix shell nixpkgs#minisign -c minisign -V -m "$minisign_probe" -x "$minisign_sig" -p keys/minisign.pub
+            minisign -S -s "$minisign_key" -m "$minisign_probe" -x "$minisign_sig"
+          minisign -V -m "$minisign_probe" -x "$minisign_sig" -p 'keys/minisign.pub'
       - name: Rewrite dist/rpm/modde.spec Version
         run: |
           . ./release-env
@@ -573,20 +611,17 @@ jobs:
         run: |
           set -euo pipefail
           . ./release-env
-          test -s keys/minisign.pub
+          test -s 'keys/minisign.pub'
           test -n "${MINISIGN_SECRET_KEY:-}"
           test -n "${MINISIGN_PASSWORD:-}"
           umask 077
-          minisign_key="$(mktemp)"; oidc_token="$(mktemp)"; cosign_key="$(mktemp)"; export oidc_token cosign_key
+          minisign_key="$(mktemp)"; oidc_token="$(mktemp)"; cosign_key="$(mktemp)"
           trap 'rm -f "$minisign_key" "$oidc_token" "$cosign_key"' EXIT
           printf '%s' "$MINISIGN_SECRET_KEY" > "$minisign_key"
           printf '%s\n' "$MINISIGN_PASSWORD" | \
-            nix shell nixpkgs#minisign -c minisign -S -s "$minisign_key" -m release/SHA256SUMS.txt -x release/SHA256SUMS.txt.minisig
-          nix shell nixpkgs#minisign -c minisign -V -m release/SHA256SUMS.txt -x release/SHA256SUMS.txt.minisig -p keys/minisign.pub
+            minisign -S -s "$minisign_key" -m release/SHA256SUMS.txt -x release/SHA256SUMS.txt.minisig
+          minisign -V -m release/SHA256SUMS.txt -x release/SHA256SUMS.txt.minisig -p 'keys/minisign.pub'
 
-          nix shell nixpkgs#cosign nixpkgs#curl nixpkgs#jq -c bash <<'SCRIPT'
-          set -euo pipefail
-          . ./release-env
           repo_url="https://github.com/caniko/modde-rs"
           git_sha="$(git rev-parse HEAD)"
           workflow_sha="$(sha256sum .github/workflows/release.yml | awk '{print $1}')"
@@ -609,7 +644,6 @@ jobs:
             test -s "${file}.intoto.bundle"
             rm -f "$predicate"
           done < <(printf '%s\n' "${files[@]}" | LC_ALL=C sort -u)
-          SCRIPT
       - name: Run release smoke checks
         run: |
           set -euo pipefail
@@ -624,9 +658,6 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$GITHUB_TOKEN"
-          . ./release-env
-          nix shell nixpkgs#curl nixpkgs#jq -c bash <<'SCRIPT'
-          set -euo pipefail
           . ./release-env
           release_payload=$(jq -n --arg tag "$TAG" --arg name "$TAG" --arg branch "trunk" --argjson prerelease "$IS_PRERELEASE" --rawfile body release-notes.md '{tag_name: $tag, target_commitish: $branch, name: $name, body: $body, draft: false, prerelease: $prerelease}')
           status=$(curl -sS -o release.json -w '%{http_code}' -H "Authorization: Bearer $GITHUB_TOKEN" -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' -d "$release_payload" "$GITHUB_API/repos/$GITHUB_REPO/releases")
@@ -658,7 +689,6 @@ jobs:
             if [ -n "$asset_id" ]; then curl -sS --fail -X DELETE -H "Authorization: Bearer $GITHUB_TOKEN" -H 'Accept: application/vnd.github+json' "$GITHUB_API/repos/$GITHUB_REPO/releases/assets/$asset_id"; fi
             curl -sS --fail -H "Authorization: Bearer $GITHUB_TOKEN" -H 'Accept: application/vnd.github+json' -H 'Content-Type: application/octet-stream' --data-binary "@$file" "$upload_url?name=$name" > /dev/null
           done < <(printf '%s\n' "${files[@]}" | LC_ALL=C sort -u)
-          SCRIPT
       - name: Probe downstream publisher state
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -744,9 +774,6 @@ jobs:
           set -euo pipefail
           . ./release-env
           if [ "$IS_PRERELEASE" = "true" ]; then echo "Prerelease ${VERSION}; skipping announcements."; exit 0; fi
-          nix shell nixpkgs#curl nixpkgs#jq -c bash <<'SCRIPT'
-          set -euo pipefail
-          . ./release-env
           release_url="$(jq -r '.html_url // .url // empty' release.json 2>/dev/null || true)"
           if [ -z "$release_url" ]; then release_url="https://github.com/caniko/modde-rs/releases/tag/${TAG}"; fi
           body="release ${VERSION} is out: ${release_url}"
@@ -760,7 +787,6 @@ jobs:
             jq -n --arg body "$body" '{msgtype: "m.text", body: $body}' > matrix-message.json
             curl -sS --fail -X PUT -H "Authorization: Bearer ${MATRIX_TOKEN}" -H 'Content-Type: application/json' -d @matrix-message.json "${MATRIX_HOMESERVER%/}/_matrix/client/r0/rooms/${encoded_room}/send/m.room.message/${txnid}" > /dev/null
           else echo 'Matrix secrets are required because release announcements are configured.' >&2; exit 1; fi
-          SCRIPT
       - name: Publish AUR packages
         env:
           AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
@@ -778,7 +804,7 @@ jobs:
             exit 0
           }
           if [ -z "${AUR_SSH_KEY:-}" ]; then publisher_missing aur 'AUR_SSH_KEY unset'; fi
-          nix shell nixpkgs#git nixpkgs#openssh nixpkgs#pacman nixpkgs#util-linux -c bash <<'SCRIPT'
+          nix shell nixpkgs#openssh nixpkgs#pacman nixpkgs#util-linux -c bash <<'SCRIPT'
           set -euo pipefail
           . ./release-env
           AUR_HOST='aur.archlinux.org'; AUR_SSH="$HOME/.ssh/aur"
@@ -849,9 +875,8 @@ jobs:
           if [ -z "${FLATHUB_TOKEN:-}" ]; then publisher_missing flathub 'FLATHUB_TOKEN unset'; fi
           test -s "release/com.tartanoglu.modde.json" || publisher_missing flathub "missing release/com.tartanoglu.modde.json"
           test -s "release/cargo-sources.json" || publisher_missing flathub "missing release/cargo-sources.json"
-          nix shell nixpkgs#curl nixpkgs#git nixpkgs#jq -c bash <<'SCRIPT'
-          set -euo pipefail
-          . ./release-env
+          # Git expands the token when invoking this credential helper.
+          # shellcheck disable=SC2016
           credential_helper='!f() { echo username=x-access-token; echo "password=$FLATHUB_TOKEN"; }; f'
           rm -rf flathub-repo; git -c credential.helper="$credential_helper" clone https://github.com/flathub/com.tartanoglu.modde.git flathub-repo
           cd flathub-repo
@@ -865,7 +890,6 @@ jobs:
           if [ "$status" -eq 422 ]; then echo 'PR exists or rejected'; jq -r '.message' pr.json; exit 0; fi
           if [ "$status" -lt 200 ] || [ "$status" -ge 300 ]; then cat pr.json; exit 1; fi
           jq -r '.html_url' pr.json
-          SCRIPT
       - name: Publish winget manifest PR
         env:
           WINGET_PAT: ${{ secrets.WINGET_PAT }}
@@ -887,7 +911,7 @@ jobs:
           test -s "release/${ZIP_NAME}" || publisher_missing winget "missing release/${ZIP_NAME}"
           export ZIP_NAME ZIP_URL VERSION WINGET_PAT PUBLISH_WINGET_STATE
           case "${PUBLISH_WINGET_STATE:-}" in active-required|inactive-soft) ;; *) echo "::error::winget: winget-pkgs probe was inconclusive (${PUBLISH_WINGET_STATE:-unset}); not guessing between a new version and a first submission." >&2; exit 1 ;; esac
-          nix shell nixpkgs#curl nixpkgs#jq -c bash <<'SCRIPT' || publisher_missing winget 'GitHub API submission failed'
+          bash <<'SCRIPT' || publisher_missing winget 'GitHub API submission failed'
           set -euo pipefail
           tmpdir="$(mktemp -d)"; trap 'rm -rf "$tmpdir"' EXIT
           ID='Caniko.Modde'; MANIFEST_DIR='manifests/c/Caniko/Modde'; state="${PUBLISH_WINGET_STATE:-}"
@@ -1057,17 +1081,35 @@ jobs:
           cd tap
           if [ -z "$(git status --porcelain -- Formula/modde.rb)" ]; then echo 'tap unchanged'; exit 0; fi
           git add Formula/modde.rb; git commit -m "modde ${VERSION}"; git push origin "HEAD:${DEFAULT_BRANCH}"
-      - name: Publish Scoop bucket
+      - name: Decide whether to publish Scoop
+        id: scoop_gate
         env:
           SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
-          SCOOP_BUCKET_URL: https://github.com/caniko/scoop-modde.git
         run: |
           set -euo pipefail
           . ./release-env
           if [ "$IS_PRERELEASE" = "true" ]; then echo "Prerelease ${VERSION}; skipping Scoop bucket update."; exit 0; fi
           if [ -z "${SCOOP_BUCKET_TOKEN:-}" ]; then echo 'SCOOP_BUCKET_TOKEN is required because Scoop bucket publishing is configured.' >&2; exit 1; fi
           test -s "release/modde-${VERSION}-x86_64-windows.zip"
-          nix develop -c simit dist scoop bump --version "$VERSION" --bucket-url "$SCOOP_BUCKET_URL" --bucket-token-env SCOOP_BUCKET_TOKEN --work-dir scoop-bucket \
+          printf 'enabled=true\n' >> "$GITHUB_OUTPUT"
+      - name: Install Rust
+        if: steps.scoop_gate.outputs.enabled == 'true'
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+        with:
+          toolchain: stable
+
+      - name: Install Simit for Scoop
+        if: steps.scoop_gate.outputs.enabled == 'true'
+        run: cargo install --locked --git https://github.com/caniko/simit.git --rev 9a79608d1c7fb553e02ac955b7deb30712dac01f simit --root "$RUNNER_TEMP/simit-scoop"
+      - name: Publish Scoop bucket
+        if: steps.scoop_gate.outputs.enabled == 'true'
+        env:
+          SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          SCOOP_BUCKET_URL: https://github.com/caniko/scoop-modde.git
+        run: |
+          set -euo pipefail
+          . ./release-env
+          "$RUNNER_TEMP/simit-scoop/bin/simit" dist scoop bump --version "$VERSION" --bucket-url "$SCOOP_BUCKET_URL" --bucket-token-env SCOOP_BUCKET_TOKEN --work-dir scoop-bucket \
             --archive "x64=release/modde-${VERSION}-x86_64-windows.zip" \
             --push
       - name: Push SRPM to COPR
@@ -1263,6 +1305,33 @@ jobs:
           git config --global --add url.https://github.com/.insteadOf ssh://git@github.com/
           git config --global --add url.https://github.com/.insteadOf git@github.com:
 
+      - name: Set up native release tools
+        run: |
+          set -euo pipefail
+          for tool in curl git jq sha256sum tar uname; do
+            command -v "$tool" >/dev/null || { echo "::error::Required release tool not found: $tool" >&2; exit 1; }
+          done
+          kernel="$(uname -s)"
+          arch="$(uname -m)"
+          case "$kernel/$arch" in
+            Linux/x86_64|Linux/amd64) arch=x86_64 ;;
+            Linux/aarch64|Linux/arm64) arch=aarch64 ;;
+            *) echo "::error::Unsupported release tool platform: $kernel/$arch" >&2; exit 1 ;;
+          esac
+          bin="$(mktemp -d "$RUNNER_TEMP/simit-release-tools.XXXXXXXX")"
+          trap 'rm -f -- "$bin/minisign.tar.gz" "$bin/cosign.download"' EXIT
+          download() {
+            curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --retry 3 \
+              --connect-timeout 10 --max-time 120 --max-filesize 200000000 -o "$2" "$1"
+          }
+          archive="$bin/minisign.tar.gz"
+          download 'https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz' "$archive"
+          printf '%s  %s\n' '9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73' "$archive" | sha256sum --check --strict
+          tar -xzf "$archive" --strip-components=2 -C "$bin" -- "minisign-linux/$arch/minisign"
+          export PATH="$bin:$PATH"
+          test "$(command -v minisign)" = "$bin/minisign" || { echo "::error::PATH did not resolve minisign to the verified $bin/minisign" >&2; exit 1; }
+          minisign -v
+          printf '%s\n' "$bin" >> "$GITHUB_PATH"
       - name: Validate tag
         id: validate
         env:
@@ -1321,8 +1390,6 @@ jobs:
           REPUBLISH_CHANNELS: ${{ steps.republish.outputs.channels }}
         run: |
           set -euo pipefail
-          nix shell nixpkgs#curl nixpkgs#jq nixpkgs#minisign -c bash <<'SCRIPT'
-          set -euo pipefail
           . ./release-env
           mkdir -p release
           curl -sS --fail -H "Authorization: Bearer $GITHUB_TOKEN" -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' "$GITHUB_API/repos/$GITHUB_REPO/releases/tags/$TAG" > release.json
@@ -1333,8 +1400,8 @@ jobs:
           }
           fetch SHA256SUMS.txt
           fetch SHA256SUMS.txt.minisig
-          test -s keys/minisign.pub
-          minisign -V -m release/SHA256SUMS.txt -x release/SHA256SUMS.txt.minisig -p keys/minisign.pub
+          test -s 'keys/minisign.pub'
+          minisign -V -m release/SHA256SUMS.txt -x release/SHA256SUMS.txt.minisig -p 'keys/minisign.pub'
           need=()
           case ",$REPUBLISH_CHANNELS," in *,flathub,*) need+=("com.tartanoglu.modde.json"); need+=("cargo-sources.json"); ;; esac
           case ",$REPUBLISH_CHANNELS," in *,winget,*) need+=("modde-${VERSION}-x86_64-windows.zip"); ;; esac
@@ -1353,7 +1420,6 @@ jobs:
             [ "$found" = 1 ] || { echo "::error::SHA256SUMS.txt lists no asset matching $pattern" >&2; exit 1; }
           done
           if [ "${#need[@]}" -gt 0 ]; then (cd release && sha256sum -c --strict ../release-selected.sums); fi
-          SCRIPT
       - name: Probe downstream publisher state
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -1433,7 +1499,7 @@ jobs:
             exit 0
           }
           if [ -z "${AUR_SSH_KEY:-}" ]; then publisher_missing aur 'AUR_SSH_KEY unset'; fi
-          nix shell nixpkgs#git nixpkgs#openssh nixpkgs#pacman nixpkgs#util-linux -c bash <<'SCRIPT'
+          nix shell nixpkgs#openssh nixpkgs#pacman nixpkgs#util-linux -c bash <<'SCRIPT'
           set -euo pipefail
           . ./release-env
           AUR_HOST='aur.archlinux.org'; AUR_SSH="$HOME/.ssh/aur"
@@ -1505,9 +1571,8 @@ jobs:
           if [ -z "${FLATHUB_TOKEN:-}" ]; then publisher_missing flathub 'FLATHUB_TOKEN unset'; fi
           test -s "release/com.tartanoglu.modde.json" || publisher_missing flathub "missing release/com.tartanoglu.modde.json"
           test -s "release/cargo-sources.json" || publisher_missing flathub "missing release/cargo-sources.json"
-          nix shell nixpkgs#curl nixpkgs#git nixpkgs#jq -c bash <<'SCRIPT'
-          set -euo pipefail
-          . ./release-env
+          # Git expands the token when invoking this credential helper.
+          # shellcheck disable=SC2016
           credential_helper='!f() { echo username=x-access-token; echo "password=$FLATHUB_TOKEN"; }; f'
           rm -rf flathub-repo; git -c credential.helper="$credential_helper" clone https://github.com/flathub/com.tartanoglu.modde.git flathub-repo
           cd flathub-repo
@@ -1521,7 +1586,6 @@ jobs:
           if [ "$status" -eq 422 ]; then echo 'PR exists or rejected'; jq -r '.message' pr.json; exit 0; fi
           if [ "$status" -lt 200 ] || [ "$status" -ge 300 ]; then cat pr.json; exit 1; fi
           jq -r '.html_url' pr.json
-          SCRIPT
       - name: Publish winget manifest PR
         if: steps.republish.outputs.winget == 'true'
         env:
@@ -1544,7 +1608,7 @@ jobs:
           test -s "release/${ZIP_NAME}" || publisher_missing winget "missing release/${ZIP_NAME}"
           export ZIP_NAME ZIP_URL VERSION WINGET_PAT PUBLISH_WINGET_STATE
           case "${PUBLISH_WINGET_STATE:-}" in active-required|inactive-soft) ;; *) echo "::error::winget: winget-pkgs probe was inconclusive (${PUBLISH_WINGET_STATE:-unset}); not guessing between a new version and a first submission." >&2; exit 1 ;; esac
-          nix shell nixpkgs#curl nixpkgs#jq -c bash <<'SCRIPT' || publisher_missing winget 'GitHub API submission failed'
+          bash <<'SCRIPT' || publisher_missing winget 'GitHub API submission failed'
           set -euo pipefail
           tmpdir="$(mktemp -d)"; trap 'rm -rf "$tmpdir"' EXIT
           ID='Caniko.Modde'; MANIFEST_DIR='manifests/c/Caniko/Modde'; state="${PUBLISH_WINGET_STATE:-}"
@@ -1715,18 +1779,36 @@ jobs:
           cd tap
           if [ -z "$(git status --porcelain -- Formula/modde.rb)" ]; then echo 'tap unchanged'; exit 0; fi
           git add Formula/modde.rb; git commit -m "modde ${VERSION}"; git push origin "HEAD:${DEFAULT_BRANCH}"
-      - name: Publish Scoop bucket
+      - name: Decide whether to publish Scoop
         if: steps.republish.outputs.scoop == 'true'
+        id: scoop_gate
         env:
           SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
-          SCOOP_BUCKET_URL: https://github.com/caniko/scoop-modde.git
         run: |
           set -euo pipefail
           . ./release-env
           if [ "$IS_PRERELEASE" = "true" ]; then echo "Prerelease ${VERSION}; skipping Scoop bucket update."; exit 0; fi
           if [ -z "${SCOOP_BUCKET_TOKEN:-}" ]; then echo 'SCOOP_BUCKET_TOKEN is required because Scoop bucket publishing is configured.' >&2; exit 1; fi
           test -s "release/modde-${VERSION}-x86_64-windows.zip"
-          nix develop -c simit dist scoop bump --version "$VERSION" --bucket-url "$SCOOP_BUCKET_URL" --bucket-token-env SCOOP_BUCKET_TOKEN --work-dir scoop-bucket \
+          printf 'enabled=true\n' >> "$GITHUB_OUTPUT"
+      - name: Install Rust
+        if: steps.republish.outputs.scoop == 'true' && (steps.scoop_gate.outputs.enabled == 'true')
+        uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+        with:
+          toolchain: stable
+
+      - name: Install Simit for Scoop
+        if: steps.republish.outputs.scoop == 'true' && (steps.scoop_gate.outputs.enabled == 'true')
+        run: cargo install --locked --git https://github.com/caniko/simit.git --rev 9a79608d1c7fb553e02ac955b7deb30712dac01f simit --root "$RUNNER_TEMP/simit-scoop"
+      - name: Publish Scoop bucket
+        if: steps.republish.outputs.scoop == 'true' && (steps.scoop_gate.outputs.enabled == 'true')
+        env:
+          SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          SCOOP_BUCKET_URL: https://github.com/caniko/scoop-modde.git
+        run: |
+          set -euo pipefail
+          . ./release-env
+          "$RUNNER_TEMP/simit-scoop/bin/simit" dist scoop bump --version "$VERSION" --bucket-url "$SCOOP_BUCKET_URL" --bucket-token-env SCOOP_BUCKET_TOKEN --work-dir scoop-bucket \
             --archive "x64=release/modde-${VERSION}-x86_64-windows.zip" \
             --push
       - name: Prepare Chocolatey package
