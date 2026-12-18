@@ -18,7 +18,7 @@
     # toolchain so the dev shell hits the closure simit's trunk prebuild
     # publishes to the canix Attic cache instead of compiling it.
     simit = {
-      url = "github:caniko/simit/c8375ba5dca9af5ba843fbd319d037f7918c67f7";
+      url = "github:caniko/simit/9a79608d1c7fb553e02ac955b7deb30712dac01f";
     };
 
     plinth = {
