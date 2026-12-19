@@ -2,7 +2,7 @@
   description = "modde — cross-platform game mod manager";
 
   inputs = {
-    harbor-rs.url = "github:caniko/harbor-rs/a65fc1b30ae9cd9bce0eab45d9fcb1f0c4cc2d2a";
+    harbor-rs.url = "github:caniko/harbor-rs/d43ae828e6c33744f744b1d84df8e632c6cee4a9";
 
     nixpkgs.follows = "harbor-rs/nixpkgs";
     rust-overlay.follows = "harbor-rs/rust-overlay";
@@ -18,11 +18,11 @@
     # toolchain so the dev shell hits the closure simit's trunk prebuild
     # publishes to the canix Attic cache instead of compiling it.
     simit = {
-      url = "github:caniko/simit/9a79608d1c7fb553e02ac955b7deb30712dac01f";
+      url = "github:caniko/simit/7a8d58558c572f86a4e3f2fdf5cfdce20999a774";
     };
 
     plinth = {
-      url = "github:caniko/plinth/7ee19cff0f32637071b8b0e5badb8099ee8511fc";
+      url = "github:caniko/plinth/189572e2740296244ac5ebd2f6a6d3ed0c767cf0";
       inputs.flake-parts.follows = "flake-parts";
       inputs.crane.follows = "crane";
       inputs.rust-overlay.follows = "rust-overlay";
@@ -631,16 +631,16 @@
           })
           linuxCargoRelease;
         binstall.overrides = lib.listToAttrs (map ({
-          target,
-          archive,
-          ...
-        }:
-          lib.nameValuePair target {
-            pkg-url = "{ repo }/releases/download/{ version }/${lib.replaceStrings ["{version}"] ["{ version }"] archive}";
-            pkg-fmt = "tgz";
-            bin-dir = "{ bin }{ binary-ext }";
-          })
-        linuxCargoRelease);
+            target,
+            archive,
+            ...
+          }:
+            lib.nameValuePair target {
+              pkg-url = "{ repo }/releases/download/{ version }/${lib.replaceStrings ["{version}"] ["{ version }"] archive}";
+              pkg-fmt = "tgz";
+              bin-dir = "{ bin }{ binary-ext }";
+            })
+          linuxCargoRelease);
       };
     in {
       packages =
@@ -1385,11 +1385,12 @@
             # Shell boundary: default stays iced-only, website tooling stays in
             # docs. Name-based so this half never evaluates plinth itself; the
             # docs-membership assert below is what keeps plinth pinned working.
-            devshell-no-dioxus = assert lib.assertMsg (lib.all (p: !lib.elem (lib.getName p) ["dioxus-cli" "plinth-project" "visual-rubric"]) nativeDevPackages)
-            "default devShell must not include website tooling (dioxus/plinth); use `nix develop .#docs`";
-            assert lib.assertMsg (builtins.elem plinthProject docsPackages)
-            "docs shell must include plinthProject; website tooling belongs there, not in default";
-              pkgs.runCommand "modde-devshell-no-dioxus" {} ''touch "$out"'';
+            devshell-no-dioxus =
+              assert lib.assertMsg (lib.all (p: !lib.elem (lib.getName p) ["dioxus-cli" "plinth-project" "visual-rubric"]) nativeDevPackages)
+              "default devShell must not include website tooling (dioxus/plinth); use `nix develop .#docs`";
+              assert lib.assertMsg (builtins.elem plinthProject docsPackages)
+              "docs shell must include plinthProject; website tooling belongs there, not in default";
+                pkgs.runCommand "modde-devshell-no-dioxus" {} ''touch "$out"'';
             hm-module = pkgs.runCommand "modde-hm-module-check" {} ''
               cat > ready <<'EOF'
               ${activationReady}

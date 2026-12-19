@@ -1100,7 +1100,7 @@ jobs:
 
       - name: Install Simit for Scoop
         if: steps.scoop_gate.outputs.enabled == 'true'
-        run: cargo install --locked --git https://github.com/caniko/simit.git --rev 9a79608d1c7fb553e02ac955b7deb30712dac01f simit --root "$RUNNER_TEMP/simit-scoop"
+        run: cargo install --locked --git https://github.com/caniko/simit.git --rev 7a8d58558c572f86a4e3f2fdf5cfdce20999a774 simit --root "$RUNNER_TEMP/simit-scoop"
       - name: Publish Scoop bucket
         if: steps.scoop_gate.outputs.enabled == 'true'
         env:
@@ -1799,7 +1799,7 @@ jobs:
 
       - name: Install Simit for Scoop
         if: steps.republish.outputs.scoop == 'true' && (steps.scoop_gate.outputs.enabled == 'true')
-        run: cargo install --locked --git https://github.com/caniko/simit.git --rev 9a79608d1c7fb553e02ac955b7deb30712dac01f simit --root "$RUNNER_TEMP/simit-scoop"
+        run: cargo install --locked --git https://github.com/caniko/simit.git --rev 7a8d58558c572f86a4e3f2fdf5cfdce20999a774 simit --root "$RUNNER_TEMP/simit-scoop"
       - name: Publish Scoop bucket
         if: steps.republish.outputs.scoop == 'true' && (steps.scoop_gate.outputs.enabled == 'true')
         env:
