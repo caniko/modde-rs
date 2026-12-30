@@ -101,6 +101,11 @@ display_name = "Death Stranding Director's Cut"
 overall = "Partial"
 save_tracking = "Done"
 
+[games.duneawakening]
+display_name = "Dune: Awakening"
+overall = "Partial"
+save_tracking = "Not shipped"
+
 # --- Cross-cutting features -------------------------------------------------
 
 [features.instance_switching]

@@ -39,7 +39,7 @@ installation guide marks them live.
   [Quick start](./getting-started/quick-start.md) and the end-to-end
   [Your first profile](./getting-started/first-profile.md) walkthrough.
 - Want to know if your game is supported? See [Supported games](./games/supported-games.md)
-  — modde ships 15 titles across seven engine families, plus
+  — modde ships 16 titles across seven engine families, plus
   [user-defined games](./games/generic-games.md).
 - Curious how it compares to Mod Organizer 2? See the
   [MO2 parity & capability audit](./reference/parity.md).

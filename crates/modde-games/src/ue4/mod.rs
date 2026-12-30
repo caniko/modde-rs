@@ -36,6 +36,9 @@ pub struct Ue4Game {
     /// Whether this specific UE4 game participates in modde's per-profile
     /// save layer. This is intentionally per-game; UE4 save semantics vary.
     save_profiles: bool,
+    /// Per-user config subdirectory under `Saved/Config/` (`Windows` for UE4,
+    /// `WindowsClient` for Dune: Awakening).
+    saved_config_subdir: &'static str,
 }
 
 impl Ue4Game {
@@ -56,6 +59,7 @@ impl Ue4Game {
             project_name,
             nexus_domain,
             save_profiles: false,
+            saved_config_subdir: "Windows",
         }
     }
 
@@ -66,6 +70,16 @@ impl Ue4Game {
     #[must_use]
     pub const fn with_save_profiles(mut self, enabled: bool) -> Self {
         self.save_profiles = enabled;
+        self
+    }
+
+    /// Override the per-user config subdirectory under `Saved/Config/`.
+    ///
+    /// UE4 defaults to `Windows`; UE5 titles such as Dune: Awakening use
+    /// `WindowsClient`.
+    #[must_use]
+    pub const fn with_saved_config_subdir(mut self, subdir: &'static str) -> Self {
+        self.saved_config_subdir = subdir;
         self
     }
 
@@ -172,6 +186,15 @@ pub const SUBNAUTICA2: Ue4Game = Ue4Game::new(
 )
 .with_save_profiles(true);
 
+pub const DUNE_AWAKENING: Ue4Game = Ue4Game::new(
+    "duneawakening",
+    "Dune: Awakening",
+    "1172710",
+    "DuneSandbox",
+    Some("duneawakening"),
+)
+.with_saved_config_subdir("WindowsClient");
+
 impl GamePlugin for Ue4Game {
     fn game_id(&self) -> &str {
         self.game_id
@@ -228,7 +251,7 @@ impl GamePlugin for Ue4Game {
 
     /// Resolve the per-user config dir under the Proton prefix:
     /// `<steam_root>/compatdata/<APP_ID>/pfx/drive_c/users/steamuser/`
-    /// `AppData/Local/<Project>/Saved/Config/Windows/`.
+    /// `AppData/Local/<Project>/Saved/Config/<subdir>/`.
     ///
     /// Returns `None` if the prefix doesn't exist yet — the caller is
     /// expected to surface that to the user (typically: launch the
@@ -256,7 +279,8 @@ impl GamePlugin for Ue4Game {
             prefix
                 .join("drive_c/users/steamuser/AppData/Local")
                 .join(self.project_name)
-                .join("Saved/Config/Windows"),
+                .join("Saved/Config")
+                .join(self.saved_config_subdir),
         )
     }
 

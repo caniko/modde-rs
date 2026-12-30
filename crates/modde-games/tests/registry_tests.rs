@@ -60,6 +60,7 @@ fn registry_preserves_known_nexus_metadata() {
         ("starfield", Some("starfield"), Some(4187)),
         ("cyberpunk2077", Some("cyberpunk2077"), Some(3333)),
         ("stellar-blade", Some("stellarblade"), None),
+        ("duneawakening", Some("duneawakening"), Some(7828)),
     ];
 
     for (game_id, domain, numeric_id) in expected {
@@ -113,7 +114,10 @@ fn registry_contains_exactly_the_enabled_games() {
         ),
         (cfg!(feature = "cyberpunk"), &["cyberpunk2077"][..]),
         (cfg!(feature = "decima"), &["death-stranding-dc"][..]),
-        (cfg!(feature = "ue4"), &["stellar-blade", "subnautica2"][..]),
+        (
+            cfg!(feature = "ue4"),
+            &["stellar-blade", "subnautica2", "duneawakening"][..],
+        ),
         (cfg!(feature = "bg3"), &["baldurs-gate3"][..]),
         (cfg!(feature = "stardew"), &["stardew-valley"][..]),
         (cfg!(feature = "bannerlord"), &["bannerlord"][..]),

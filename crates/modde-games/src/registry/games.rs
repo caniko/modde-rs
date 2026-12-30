@@ -52,6 +52,8 @@ pub const SUPPORTED_GAME_IDS: &[&str] = &[
     "witcher3",
     #[cfg(feature = "ue4")]
     "subnautica2",
+    #[cfg(feature = "ue4")]
+    "duneawakening",
     #[cfg(feature = "decima")]
     crate::decima::ID,
 ];
@@ -408,6 +410,29 @@ pub static GAME_REGISTRY: &[GameRegistration] = &[
         collision_classifier: Some(ue4_collision_classifier),
         hot_deploy: HotDeploySupport::Unsupported,
         optiscaler_profiles: &[wiki::SUBNAUTICA2.profile()],
+    },
+    #[cfg(feature = "ue4")]
+    GameRegistration {
+        game_id: "duneawakening",
+        display_name: "Dune: Awakening",
+        engine: EngineFamily::Unreal4,
+        launcher: LauncherIds {
+            steam_app_id: Some("1172710"),
+            steam_dir: Some("DuneAwakening"),
+            heroic_gog_app_id: None,
+            heroic_epic_app_id: None,
+        },
+        wabbajack_names: &[],
+        nexus_domain: Some("duneawakening"),
+        nexus_game_id: Some(7828),
+        supports_save_profiles: false,
+        plugin: &crate::ue4::DUNE_AWAKENING,
+        scanner: Some(&crate::ue4::scanner::DUNE_AWAKENING_SCANNER),
+        save_tracker: None,
+        save_dependency_analyzer: None,
+        collision_classifier: Some(ue4_collision_classifier),
+        hot_deploy: HotDeploySupport::Unsupported,
+        optiscaler_profiles: &[],
     },
     #[cfg(feature = "decima")]
     GameRegistration {

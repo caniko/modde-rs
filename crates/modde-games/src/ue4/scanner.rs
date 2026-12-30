@@ -25,6 +25,11 @@ pub static SUBNAUTICA2_SCANNER: Ue4Scanner = Ue4Scanner {
     project_name: "Subnautica2",
 };
 
+pub static DUNE_AWAKENING_SCANNER: Ue4Scanner = Ue4Scanner {
+    game_id: "duneawakening",
+    project_name: "DuneSandbox",
+};
+
 const UE4_GROUP_EXTENSIONS: &[&str] = &["pak", "ucas", "utoc"];
 
 impl Ue4Scanner {
