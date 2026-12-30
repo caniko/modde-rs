@@ -26,11 +26,12 @@ Documentation: <https://modde.tartanoglu.com/docs/>
 | The Witcher 3 | `Partial`: `mods/` deployment, `.ws` script-conflict scan, save tracking |
 | Stellar Blade | `Partial`: UE4/UE5 deployment, scanning, conflicts, OptiScaler, save tracking |
 | Subnautica 2 | `Partial`: UE4 pak deployment, scanning, conflicts, save tracking |
+| Dune: Awakening | `Partial`: UE5 config/pak deployment, scanning, conflicts (no save tracking) |
 | Baldur's Gate 3 | `Partial`: pak deployment, `modsettings.lsx` load order, save tracking |
 | Stardew Valley | `Partial`: SMAPI mod deployment, scanning, save tracking |
 | Mount & Blade II: Bannerlord | `Partial`: `Modules/` deployment, `SubModule.xml` dependency checks, save tracking |
 
-modde ships support for fifteen titles across the Creation Engine, Gamebryo,
+modde ships support for sixteen titles across the Creation Engine, Gamebryo,
 REDengine, Unreal 4/5, Larian, SMAPI, and Bannerlord engines. Add more at runtime
 as [user-defined games](docs/src/games/generic-games.md). modde automatically detects
 games via Steam (Proton) and Heroic (GOG, Epic, sideload).
@@ -56,7 +57,7 @@ games via Steam (Proton) and Heroic (GOG, Epic, sideload).
 | Crate           | Purpose                                                                                                                                              |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `modde-core`    | SQLite database, VFS/symlink farm, profiles & experiments, load-order resolver, collision detection, save vaults, installer pipeline, stock snapshots |
-| `modde-games`   | Game plugins for 15 titles across the Creation Engine, Gamebryo, REDengine, Unreal 4/5, Larian, SMAPI, and Bannerlord engines; the `GamePlugin` trait, launcher detection (Steam/Heroic), overlay tools, and user-defined games |
+| `modde-games`   | Game plugins for 16 titles across the Creation Engine, Gamebryo, REDengine, Unreal 4/5, Larian, SMAPI, and Bannerlord engines; the `GamePlugin` trait, launcher detection (Steam/Heroic), overlay tools, and user-defined games |
 | `modde-sources` | Download backends (Nexus REST + GraphQL, Wabbajack, GitHub, Direct, Google Drive, MEGA, MediaFire), archive extraction (zip/7z/rar/BSA/BA2), FOMOD, and partial BAIN support |
 | `modde`         | 24+ top-level commands with 60+ subcommands covering detect, install, deploy, profiles, saves, tools, executables, and user-defined games           |
 | `modde-ui`      | Iced GUI with Mod List, Browse Nexus, Collections, Wabbajack, Downloads, Data Files, Diagnostics, Tools, Executables, FOMOD wizard, and Settings views |

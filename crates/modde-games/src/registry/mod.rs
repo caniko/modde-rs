@@ -94,6 +94,7 @@ pub(crate) const RESERVED_GAME_IDS: &[&str] = &[
     "bannerlord",
     "witcher3",
     "subnautica2",
+    "duneawakening",
     "death-stranding-dc",
     "death-stranding-directors-cut",
     "death-stranding",

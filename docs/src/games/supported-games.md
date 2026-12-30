@@ -32,6 +32,7 @@ This table is intentionally conservative:
 | The Witcher 3: Wild Hunt                  | `witcher3`            | `Partial`      | Yes     | Yes                | `Done`        |
 | Subnautica 2                              | `subnautica2`         | `Partial`      | Yes     | Yes                | `Done`        |
 | Death Stranding Director's Cut            | `death-stranding-dc`  | `Partial`      | Yes     | Yes                | `Done`        |
+| Dune: Awakening                           | `duneawakening`       | `Partial`      | Yes     | Yes                | `Not shipped` |
 
 ## Wabbajack game mapping
 
@@ -56,7 +57,7 @@ Each shipped title has a dedicated guide with its engine, mod directory, save lo
 - Creation Engine: [Skyrim SE/AE](skyrim-se.md), [Fallout 4](fallout4.md), [Fallout 76](fallout76.md), [Starfield](starfield.md)
 - Gamebryo: [Fallout: New Vegas](fallout-new-vegas.md), [Oblivion](oblivion.md)
 - REDengine: [Cyberpunk 2077](cyberpunk2077.md), [The Witcher 3](witcher3.md)
-- Unreal 4/5: [Stellar Blade](stellar-blade.md), [Subnautica 2](subnautica2.md), [Oblivion Remastered](oblivion-remastered.md)
+- Unreal 4/5: [Stellar Blade](stellar-blade.md), [Subnautica 2](subnautica2.md), [Oblivion Remastered](oblivion-remastered.md), [Dune: Awakening](duneawakening.md)
 - Other engines: [Baldur's Gate 3](baldurs-gate3.md) (Larian), [Stardew Valley](stardew-valley.md) (SMAPI), [Mount & Blade II: Bannerlord](bannerlord.md)
 
 ## Adding game support

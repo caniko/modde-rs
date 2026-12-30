@@ -25,7 +25,7 @@ in isolation and new games don't require core changes.
 (Steam and Heroic), and one module per supported engine family (Bethesda, Gamebryo,
 Cyberpunk RED, Larian, UE4/UE5, Witcher, Bannerlord, SMAPI) plus the generic
 user-defined game loader. It depends on `modde-core` and supplies the trait
-implementations the core calls back into. Fifteen built-in games ship in the registry.
+implementations the core calls back into. Sixteen built-in games ship in the registry.
 
 **`modde-sources`** is the acquisition layer. It implements download backends (direct
 HTTP with resume, Google Drive, MediaFire, Nexus, Wabbajack-authored CDN chunks), the

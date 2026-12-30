@@ -23,6 +23,7 @@
 - [The Witcher 3](./games/witcher3.md)
 - [Stellar Blade](./games/stellar-blade.md)
 - [Subnautica 2](./games/subnautica2.md)
+- [Dune: Awakening](./games/duneawakening.md)
 - [Baldur's Gate 3](./games/baldurs-gate3.md)
 - [Stardew Valley](./games/stardew-valley.md)
 - [Bannerlord](./games/bannerlord.md)

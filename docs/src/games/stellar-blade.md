@@ -1,8 +1,8 @@
 # Stellar Blade
 
 Stellar Blade (`game_id` **`stellar-blade`**, Steam App ID `3489700`) is one of
-modde's two data-driven Unreal Engine titles, sharing the `Ue4Game` plugin with
-Subnautica 2. Its overall status is **`Partial`**: scanning, conflict
+modde's three data-driven Unreal Engine titles, sharing the `Ue4Game` plugin with
+Subnautica 2 and Dune: Awakening. Its overall status is **`Partial`**: scanning, conflict
 classification, save tracking, deployment, OptiScaler integration, and Wine
 DLL-override detection ship and are user-accessible. Use modde for pak-mod
 management; it does not provide a fully guided install, and there is no

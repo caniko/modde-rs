@@ -4,8 +4,8 @@ use std::path::Path;
 
 use modde_core::collision::CollisionSeverity;
 use modde_games::traits::ContentCategory;
-use modde_games::ue4::scanner::{STELLAR_BLADE_SCANNER, Ue4Scanner};
-use modde_games::ue4::{STELLAR_BLADE, Ue4Game};
+use modde_games::ue4::scanner::{DUNE_AWAKENING_SCANNER, STELLAR_BLADE_SCANNER, Ue4Scanner};
+use modde_games::ue4::{DUNE_AWAKENING, STELLAR_BLADE, Ue4Game};
 use modde_games::{GamePlugin, ModScanner, ModSource, SUPPORTED_GAME_IDS, ScanContext};
 use tempfile::TempDir;
 
@@ -445,4 +445,81 @@ fn test_ue4_scanner_is_data_driven() {
     let mods = FAKE_PALWORLD_SCANNER.scan_filesystem(&ctx).unwrap();
     assert_eq!(mods.len(), 1);
     assert_eq!(mods[0].mod_id, "pak/Creature_P");
+}
+
+// ── Dune: Awakening (UE5) ───────────────────────────────────────────
+
+#[test]
+fn test_dune_awakening_identity_and_paths() {
+    assert_eq!(DUNE_AWAKENING.game_id(), "duneawakening");
+    assert_eq!(DUNE_AWAKENING.display_name(), "Dune: Awakening");
+    assert_eq!(DUNE_AWAKENING.steam_app_id_u32(), Some(1_172_710));
+    assert_eq!(DUNE_AWAKENING.nexus_game_domain(), Some("duneawakening"));
+
+    let install = Path::new("/fake/game/DuneAwakening");
+    assert_eq!(
+        DUNE_AWAKENING.mod_directory(install),
+        install.join("DuneSandbox/Content/Paks/~mods")
+    );
+    assert_eq!(
+        DUNE_AWAKENING.executable_dir(install),
+        install.join("DuneSandbox/Binaries/Win64")
+    );
+}
+
+#[test]
+fn test_dune_awakening_user_config_target_uses_windowsclient() {
+    let root = TempDir::new().unwrap();
+    let install = root.path().join("steamapps/common/DuneAwakening");
+    let prefix = root.path().join("steamapps/compatdata/1172710/pfx");
+    std::fs::create_dir_all(&install).unwrap();
+    std::fs::create_dir_all(&prefix).unwrap();
+
+    let expected =
+        prefix.join("drive_c/users/steamuser/AppData/Local/DuneSandbox/Saved/Config/WindowsClient");
+    assert_eq!(
+        DUNE_AWAKENING.resolve_deploy_target("ue4-saved-config", &install),
+        Some(expected)
+    );
+    assert_eq!(
+        DUNE_AWAKENING.resolve_deploy_target_at("ue4-saved-config", &install, Some(&prefix)),
+        Some(
+            prefix.join(
+                "drive_c/users/steamuser/AppData/Local/DuneSandbox/Saved/Config/WindowsClient"
+            )
+        )
+    );
+}
+
+#[test]
+fn test_dune_awakening_config_archive_routes_to_user_config_overlay() {
+    let root = TempDir::new().unwrap();
+    let extracted = root.path().join("dune3");
+    std::fs::create_dir_all(&extracted).unwrap();
+    std::fs::write(extracted.join("Engine.ini"), b"[Core.Log]\n").unwrap();
+
+    let probe = modde_games::game_probe(&DUNE_AWAKENING);
+    let plan = modde_core::installer::analyze(root.path(), &probe, "hash".to_string()).unwrap();
+    assert_eq!(plan.strip_prefix.as_deref(), Some(Path::new("dune3")));
+    assert!(matches!(
+        plan.method,
+        modde_core::installer::InstallMethod::UserConfigOverlay { ref target_id }
+            if target_id == "ue4-saved-config"
+    ));
+}
+
+#[test]
+fn test_dune_awakening_scanner_uses_dunesandbox_layout() {
+    let td = TempDir::new().unwrap();
+    let mods_dir = td.path().join("DuneSandbox/Content/Paks/~mods");
+    std::fs::create_dir_all(&mods_dir).unwrap();
+    write_empty(&mods_dir.join("DuneMod_P.pak"));
+
+    let mods = DUNE_AWAKENING_SCANNER
+        .scan_filesystem(&ScanContext {
+            install_dir: td.path(),
+        })
+        .unwrap();
+    assert_eq!(mods.len(), 1);
+    assert_eq!(mods[0].mod_id, "pak/DuneMod_P");
 }
